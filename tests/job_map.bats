@@ -1,0 +1,160 @@
+# id: ADR-0005
+
+load helpers
+
+setup() {
+  setup_cloudsync
+}
+
+@test "dry runs a valid copy job through rclone with --dry-run" {
+  write_jobs '# a comment' '' 'photos\tcopy\t/src\t/dst'
+  run_cloudsync dry photos
+  [ "$status" -eq 0 ]
+  grep -q '^copy /src /dst .*--dry-run' "$CALLS"
+}
+
+@test "dry all runs every job in file order" {
+  write_jobs 'one\tcopy\t/a\t/b' 'two\tcopy\t/c\t/d'
+  run_cloudsync dry all
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^copy ' "$CALLS")" -eq 2 ]
+  [ "$(grep '^copy ' "$CALLS" | head -1 | cut -d' ' -f2)" = "/a" ]
+}
+
+@test "dry without a job map exits 1 and names the file" {
+  rm -f "$JOBS"
+  run_cloudsync dry all
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No job map: $JOBS"* ]]
+}
+
+@test "dry of an unknown job exits 1" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  run_cloudsync dry nope
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown job: nope"* ]]
+}
+
+@test "a line with spaces and no TAB fails with the line number and starts no rclone" {
+  write_jobs '# header' 'photos copy /src /dst'
+  run_cloudsync dry photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$JOBS:2: no TAB"* ]]
+  [ -z "$(grep -E '^(copy|sync|bisync) ' "$CALLS")" ]
+}
+
+@test "an unknown mode fails" {
+  write_jobs 'photos\tmirror\t/src\t/dst'
+  run_cloudsync dry photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown mode 'mirror'"* ]]
+}
+
+@test "a line with fewer than four columns fails" {
+  write_jobs 'photos\tcopy\t/src'
+  run_cloudsync dry photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"need name, mode, source, dest"* ]]
+}
+
+@test "the placeholder remote Remote: fails" {
+  write_jobs 'photos\tcopy\t/src\tRemote:backup'
+  run_cloudsync dry photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"placeholder remote 'Remote:'"* ]]
+}
+
+@test "run checks the job map as well and starts no rclone" {
+  write_jobs 'photos copy /src /dst'
+  run_cloudsync run photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no TAB"* ]]
+  [ -z "$(rclone_writes)" ]
+}
+
+@test "resync checks the job map as well" {
+  write_jobs 'photos\tbisync\t/src\tRemote:x'
+  run_cloudsync resync photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"placeholder remote"* ]]
+}
+
+@test "list prints the header and each job and skips comments" {
+  write_jobs '# comment' 'photos\tcopy\t/src\t/dst' '' 'docs\tsync\t/a\t/b'
+  run_cloudsync list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"NAME"* ]]
+  [[ "$output" == *"photos"*"copy"*"/src  ->  /dst"* ]]
+  [[ "$output" == *"docs"*"sync"* ]]
+  [[ "$output" != *"comment"* ]]
+}
+
+@test "edit with a valid map reports that the map is fine" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  EDITOR=true run_cloudsync edit
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"job map OK"* ]]
+}
+
+@test "edit exits 1 when the editor leaves a line with spaces" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  printf '#!/bin/bash\nprintf "bad line here\\n" >> "$1"\n' >"$BATS_TEST_TMPDIR/bad-editor"
+  chmod 755 "$BATS_TEST_TMPDIR/bad-editor"
+  EDITOR="$BATS_TEST_TMPDIR/bad-editor" run_cloudsync edit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no TAB"* ]]
+  [[ "$output" == *"job map has errors"* ]]
+}
+
+@test "edit without a job map exits 1" {
+  rm -f "$JOBS"
+  EDITOR=true run_cloudsync edit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No job map yet"* ]]
+}
+
+@test "a bisync run without a baseline stops and names resync" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  run_cloudsync run sync2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no bisync baseline. Run: cloudsync resync sync2"* ]]
+  [ -z "$(rclone_writes)" ]
+}
+
+@test "a bisync dry run without a baseline stops too" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  run_cloudsync dry sync2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no bisync baseline"* ]]
+}
+
+@test "a bisync listing in error state stops and names resync" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  mkdir -p "$(bisync_workdir)"
+  : >"$(bisync_workdir)/srv_a..srv_b.path1.lst-err"
+  run_cloudsync dry sync2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"listings in error state"* ]]
+}
+
+@test "a bisync dry run with a baseline calls rclone bisync" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  write_bisync_baseline /srv/a /srv/b
+  run_cloudsync dry sync2
+  [ "$status" -eq 0 ]
+  grep -q '^bisync /srv/a /srv/b .*--dry-run' "$CALLS"
+}
+
+@test "resync passes --resync to rclone bisync without a baseline" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  run_cloudsync resync sync2
+  [ "$status" -eq 0 ]
+  grep -q '^bisync /srv/a /srv/b .*--resync' "$CALLS"
+}
+
+@test "extra flags reach rclone and a leading ~/ is expanded" {
+  write_jobs 'photos\tcopy\t/src\t/dst\t--filter-from ~/f.txt --exclude *.tmp'
+  run_cloudsync dry photos
+  [ "$status" -eq 0 ]
+  grep -qF -- "--filter-from $HOME/f.txt --exclude *.tmp" "$CALLS"
+}

@@ -1,0 +1,67 @@
+# Shared setup of the bats tests of cloudsync. A test file loads it with
+# `load helpers` and calls setup_cloudsync from its setup function.
+#
+# Every folder that cloudsync reads or writes is under BATS_TEST_TMPDIR. The
+# fake rclone, the fake fzf, and the fake launchctl are the only tools of
+# that name that the script can find first, so no test reaches a cloud, a
+# network, launchd, or the real home folder.
+
+setup_cloudsync() {
+  SCRIPT="$BATS_TEST_DIRNAME/../cloudsync"
+  export HOME="$BATS_TEST_TMPDIR/home"
+  export CLOUDSYNC_CONFIG_DIR="$BATS_TEST_TMPDIR/config"
+  export CLOUDSYNC_STATE_DIR="$BATS_TEST_TMPDIR/state"
+  export CLOUDSYNC_LOG_DIR="$BATS_TEST_TMPDIR/logs"
+  export CLOUDSYNC_BINDIR="$BATS_TEST_TMPDIR/userbin"
+  export FAKE_RCLONE_DIR="$BATS_TEST_TMPDIR/fake-rclone"
+  unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME CLOUDSYNC_BIN EDITOR
+  mkdir -p "$HOME" "$CLOUDSYNC_BINDIR" "$CLOUDSYNC_CONFIG_DIR" "$FAKE_RCLONE_DIR"
+  cp "$BATS_TEST_DIRNAME/fake-rclone" "$CLOUDSYNC_BINDIR/rclone"
+  printf '#!/bin/bash\nexit 1\n' >"$CLOUDSYNC_BINDIR/fzf"
+  chmod 755 "$CLOUDSYNC_BINDIR/rclone" "$CLOUDSYNC_BINDIR/fzf"
+  JOBS="$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
+  CALLS="$FAKE_RCLONE_DIR/calls"
+  : >"$CALLS"
+}
+
+# Run the script with the arguments. The result is in $status and $output.
+run_cloudsync() {
+  run bash "$SCRIPT" "$@"
+}
+
+# Write the job map from the lines given. \t in a line is a TAB.
+write_jobs() {
+  local line
+  : >"$JOBS"
+  for line in "$@"; do
+    printf '%b\n' "$line" >>"$JOBS"
+  done
+}
+
+# The folder where rclone keeps the bisync listings on this system.
+bisync_workdir() {
+  case "$(uname -s)" in
+  Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
+  *) printf '%s/.cache/rclone/bisync' "$HOME" ;;
+  esac
+}
+
+# Make both listing files of a bisync job exist. The paths are the resolved
+# source and destination of the job, such as /srv/a and /srv/b.
+write_bisync_baseline() {
+  local base
+  base="$(bisync_workdir)/$(canonical_path "$1")..$(canonical_path "$2")"
+  mkdir -p "$(bisync_workdir)"
+  : >"$base.path1.lst"
+  : >"$base.path2.lst"
+}
+
+# rclone names a listing file after the path with each slash as an underscore.
+canonical_path() {
+  printf '%s' "${1#/}" | tr '/' '_'
+}
+
+# The rclone commands that changed something, from the fake call record.
+rclone_writes() {
+  grep -E '^(copy|sync|bisync|purge|rmdirs) ' "$CALLS" | grep -v -- '--dry-run' || true
+}

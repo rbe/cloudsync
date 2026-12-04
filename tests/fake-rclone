@@ -1,0 +1,65 @@
+#!/bin/bash
+# A stand-in for rclone. It records each call in $FAKE_RCLONE_DIR/calls and
+# answers from files that the test writes into $FAKE_RCLONE_DIR:
+#   remotes          the output of `rclone listremotes`
+#   empty-paths      one path on each line that `rclone size` counts as empty
+#   dry-run-output   the output of a call with --dry-run
+#   log-lines        the text that a real run writes to its --log-file
+#   exit-code        the exit status of a real run (default 0)
+#   lsf-<path>       the output of `rclone lsf`, with / and : in the path as _
+set -u
+
+dir="${FAKE_RCLONE_DIR:?}"
+printf '%s\n' "$*" >>"$dir/calls"
+
+answer() {
+  if [ -f "$dir/$1" ]; then cat "$dir/$1"; fi
+}
+
+log=""
+dry=0
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--log-file" ]; then log="$arg"; fi
+  if [ "$arg" = "--dry-run" ]; then dry=1; fi
+  previous="$arg"
+done
+
+path=""
+for arg in "${@:2}"; do
+  case "$arg" in
+  --*) ;;
+  *)
+    path="$arg"
+    break
+    ;;
+  esac
+done
+
+case "$1" in
+version)
+  echo "rclone v1.99.0"
+  ;;
+listremotes)
+  answer remotes
+  ;;
+size)
+  if [ -f "$dir/empty-paths" ] && grep -Fxq -- "$path" "$dir/empty-paths"; then
+    echo '{"count":0,"bytes":0}'
+  else
+    echo '{"count":5,"bytes":10}'
+  fi
+  ;;
+lsf)
+  last="${*: -1}"
+  answer "lsf-$(printf '%s' "$last" | tr '/:' '__')"
+  ;;
+*)
+  if [ "$dry" = 1 ]; then
+    answer dry-run-output
+  else
+    if [ -n "$log" ]; then answer log-lines >"$log"; fi
+    if [ -f "$dir/exit-code" ]; then exit "$(cat "$dir/exit-code")"; fi
+  fi
+  ;;
+esac
