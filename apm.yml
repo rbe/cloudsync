@@ -1,0 +1,30 @@
+name: cloudsync
+version: 0.1.0
+targets:
+  - claude
+dependencies:
+  apm:
+    - git: rbe/ralfskills
+      ref: 6aa88b3dc142852bf63dc1da9e620d93982f8b6f
+      skills:
+        - r-plan
+        - r-develop
+        - r-review
+        - r-release
+        - r-record
+        - r-project-report
+        - r-project-setup
+        - r-shell
+        - r-security
+        - r-privacy
+        - r-ux-ui-design
+        - r-api-design
+        - r-onboard
+        - r-migrate-docs
+        - r-system-state-report
+        - r-board-merge-report
+        - r-board-merge
+        - r-component-upgrade
+        - r-observability
+        - r-performance
+        - r-skills-review
