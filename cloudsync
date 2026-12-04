@@ -1360,6 +1360,7 @@ backups_clean() {
   ok "backups clean done."
 }
 
+# editorconfig-checker-disable
 usage() {
   cat <<EOF
 cloudsync — rclone sync orchestrator (iCloud / NextCloud / Filen / OneDrive)
@@ -1411,6 +1412,7 @@ JOB MAP FORMAT  (tab-separated)
   Add '@prefetch' to extra to materialize dataless iCloud files first.
 EOF
 }
+# editorconfig-checker-enable
 
 # ---------------------------------------------------------------------------
 main() {

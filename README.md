@@ -50,8 +50,8 @@ export PATH="$HOME/.local/bin:$PATH"
 ### After setup
 
 1. **Remotes:** `rclone config` — add NextCloud / Filen / OneDrive. Skip this if every job is local or iCloud-only.
-2. **Full Disk Access:** grant it to **`~/.local/bin/rclone`** (confirm with `cloudsync doctor`).  
-   System Settings → Privacy & Security → Full Disk Access.  
+2. **Full Disk Access:** grant it to **`~/.local/bin/rclone`** (confirm with `cloudsync doctor`).
+   System Settings → Privacy & Security → Full Disk Access.
    Without this, iCloud looks empty and a `sync` job would try to wipe the destination; cloudsync aborts instead. Homebrew rclone is the wrong target — FDA on that path breaks after `brew upgrade rclone`.
 3. **Jobs:** `cloudsync edit` — columns are **TAB**-separated (spaces will not parse). Uncomment an example and fix remote names and paths.
 4. **Check:** `cloudsync doctor` — Full Disk Access, remotes used by jobs, bisync baselines.
