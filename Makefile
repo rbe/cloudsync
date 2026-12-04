@@ -1,54 +1,80 @@
-# cloudsync — thin wrapper around `cloudsync setup`
+# The Makefile of a shell project on project.mk, from the template of
+# the r-shell skill.
 #
-#   make setup      copy cloudsync + rclone into ~/.local/bin, seed config
-#   make upgrade    re-fetch ~/.local/bin/rclone
-#   make uninstall  remove the installed cloudsync (rclone and config stay)
+# Every tool runs through a variable that is Podman on this machine:
+# shfmt is the formatter, shellcheck is the linter, bats runs the tests,
+# and kcov measures coverage. SHELL_FILES names the scripts, because a
+# script may have no file extension. The bats tests are the files
+# tests/*.bats. A project with no integration entry keeps that command
+# as `true`.
 #
-# GNU Make 3.81-compatible (stock macOS).
+# The target shell-tooling and the tool variables come from shell.mk of
+# the r-shell skill. A new project, or a project with no tests/ folder
+# yet, runs
+#   make shell-tooling
+# once. shell.mk has the details.
+#
+# format, lint, and build fail until a script of SHELL_FILES exists.
+# test, coverage, and test-changed fail until the first bats test exists.
 
-PREFIX     ?= $(HOME)/.local
-BINDIR     ?= $(PREFIX)/bin
-NAME       := cloudsync
-ROOT       := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
-SRC        := $(ROOT)/$(NAME)
-DEST       := $(BINDIR)/$(NAME)
+# shell.mk of the r-shell skill sets SHFMT, SHELLCHECK, BATS, SHELL_BASH,
+# KCOV, and their images. A project that needs another value sets the
+# variable before the include of shell.mk.
 
-.PHONY: all help setup install upgrade uninstall check doctor
+# The scripts of the project, relative to the root. Name each one, with
+# or without an extension. A helper script that a test loads goes here too.
+SHELL_FILES = cloudsync
+# The folder of the bats tests. shfmt formats the files there as well.
+SHELL_TESTS = tests
+# `make install` copies these files to $(PREFIX)/bin. A project that
+# installs nothing leaves the install targets out of this file.
+INSTALL_FILES = $(SHELL_FILES)
+PREFIX ?= $(HOME)/.local
 
-all: help
+SETUP_CMD = true
+# A shell script has nothing to compile. The build checks the syntax.
+BUILD_CMD = $(SHELL_BASH) -c 'for file in "$$@"; do bash -n "$$file" || exit 1; done' bash $(SHELL_FILES)
+TEST_CMD = $(BATS) -r $(SHELL_TESTS)
+INTEGRATION_CMD = true
+FORMAT_CMD = $(SHFMT) -d $(SHELL_FILES) $(SHELL_TESTS)
+FORMAT_FIX_CMD = $(SHFMT) -w $(SHELL_FILES) $(SHELL_TESTS)
+LINT_CMD = $(SHELLCHECK) -x $(SHELL_FILES)
+# kcov runs one bats file at a time, so the map knows which script each
+# file ran. kcov traces only the scripts under the project root, and not
+# the tests, the build, or the installed skills.
+COVERAGE_CMD = set -eu; \
+	rm -rf build/coverage/kcov; mkdir -p build/coverage/kcov; \
+	for file in $$(find $(SHELL_TESTS) -name '*.bats' | sort); do \
+	  $(KCOV) --include-path=$(KCOV_ROOT) \
+	    --exclude-path=$(KCOV_ROOT)/$(SHELL_TESTS),$(KCOV_ROOT)/build,$(KCOV_ROOT)/.claude \
+	    "build/coverage/kcov/$$(printf '%s' "$$file" | tr / _)" $(KCOV_BATS) "$$file"; \
+	done; \
+	$(PYTHON) .claude/skills/r-project-report/scripts/shell_cover_map.py; \
+	REPORT=build/coverage/coverage.xml $(DIFF_COVER)
+TEST_CHANGED_CMD = chosen=$$($(PYTHON) .claude/skills/r-project-report/scripts/changed_tests.py --print) || exit 1; \
+	chosen=$$(printf '%s' "$$chosen" | tr '\n' ' '); \
+	if [ -z "$$chosen" ]; then printf '%s\n' "test-changed: no test covers the changed files. make test runs the full suite."; \
+	else printf 'test-changed: %s\n' "$$chosen"; $(BATS) $$chosen; fi
 
-help:
-	@echo "cloudsync  —  $(SRC)"
-	@echo
-	@echo "  make setup        $(SRC) setup   (copy script + rclone into $(BINDIR))"
-	@echo "  make upgrade      $(SRC) setup --upgrade   (re-fetch rclone)"
-	@echo "  make install      alias for setup"
-	@echo "  make check        syntax-check the script"
-	@echo "  make doctor       run 'cloudsync doctor'"
-	@echo "  make uninstall    remove $(DEST)  (leaves rclone and config)"
-	@echo
-	@echo "Or run the script directly:  $(SRC) setup"
+include .claude/skills/r-project-setup/project.mk
+include .claude/skills/r-shell/shell.mk
 
-setup install:
-	@"$(SRC)" setup
+# Project targets.
 
-upgrade:
-	@"$(SRC)" setup --upgrade
+.PHONY: install uninstall
 
-uninstall:
-	@if [ -L "$(DEST)" ] || [ -f "$(DEST)" ]; then \
-	  rm -f "$(DEST)"; \
-	  echo "removed $(DEST)"; \
-	else \
-	  echo "not installed at $(DEST)"; \
-	fi
-	@echo "Config, logs, launchd agent, and rclone were left in place."
-	@echo "Remove the schedule with:  cloudsync schedule uninstall"
+install: ## Copy the scripts to PREFIX/bin. PREFIX defaults to ~/.local
+	@set -eu; \
+	mkdir -p "$(PREFIX)/bin"; \
+	for file in $(INSTALL_FILES); do \
+	  cp "$$file" "$(PREFIX)/bin/$$(basename "$$file")"; \
+	  chmod 755 "$(PREFIX)/bin/$$(basename "$$file")"; \
+	  printf '%s\n' "install: $(PREFIX)/bin/$$(basename "$$file")"; \
+	done
 
-check:
-	@test -f "$(SRC)" || { echo >&2 "missing $(SRC)"; exit 1; }
-	@/bin/bash -n "$(SRC)"
-	@echo "syntax: $(SRC) OK"
-
-doctor:
-	@"$(SRC)" doctor
+uninstall: ## Remove the scripts that install copied from PREFIX/bin
+	@set -eu; \
+	for file in $(INSTALL_FILES); do \
+	  rm -f "$(PREFIX)/bin/$$(basename "$$file")"; \
+	  printf '%s\n' "uninstall: $(PREFIX)/bin/$$(basename "$$file")"; \
+	done
