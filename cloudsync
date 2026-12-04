@@ -60,6 +60,7 @@ BACKUP_RETENTION_DAYS=90   # default age cutoff for 'backups clean' (sync backup
 NOTIFY=auto                # macOS notification on failure/abort: auto (non-interactive only) | always | never
 
 # Load user overrides if present
+# shellcheck source=/dev/null
 [ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
 
 # User-writable bin (make setup / cloudsync setup). Always prepend so the
@@ -337,6 +338,7 @@ notify() {
 #   ~/x, /abs         -> expanded local path
 # ---------------------------------------------------------------------------
 resolve_path() {
+  # shellcheck disable=SC2088 # the job map holds a literal ~/ that this branch expands
   case "$1" in
   iCloudAll) printf '%s' "$ICLOUD_MOBILE" ;;
   iCloudAll/*) printf '%s/%s' "$ICLOUD_MOBILE" "${1#iCloudAll/}" ;;
@@ -417,6 +419,7 @@ parse_extra() {
   # shellcheck disable=SC2086
   read -r -a EXTRA_ARGS <<<"$extra"
   for _i in "${!EXTRA_ARGS[@]}"; do
+    # shellcheck disable=SC2088,SC2004 # a flag value starts with a literal ~/ that rclone would not expand; the index is a loop variable
     case "${EXTRA_ARGS[$_i]}" in "~/"*) EXTRA_ARGS[$_i]="$HOME/${EXTRA_ARGS[$_i]#\~/}" ;; esac
   done
 }
@@ -431,6 +434,7 @@ load_job() {
   while IFS=$'\t' read -r name mode src dst extra; do
     case "$name" in '' | \#*) continue ;; esac
     if [ "$name" = "$want" ]; then
+      # shellcheck disable=SC2034 # J_NAME is part of the job record that load_job sets
       J_NAME="$name"
       J_MODE="$mode"
       J_SRC="$src"
@@ -637,6 +641,7 @@ _do_job() {
     fi
   fi
 
+  # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
   local log="$LOG_DIR/$name-$(TS).log"
 
   # Interactive => live progress; non-tty (launchd) => periodic full stats blocks.
@@ -647,6 +652,7 @@ _do_job() {
     ui_flags="--progress"
   else ui_flags="--stats=1m"; fi
 
+  # shellcheck disable=SC2206 # ui_flags holds one rclone flag, and the word split is intended
   local -a common=(--transfers "$TRANSFERS" --checkers "$CHECKERS"
     --log-file "$log" --log-level INFO $ui_flags)
   [ "$dry" = 1 ] && common+=(--dry-run)
@@ -898,6 +904,7 @@ PLIST
 
 cmd_logs() {
   local latest
+  # shellcheck disable=SC2012 # ls -t picks the newest log; the log names are made by TS and have no odd characters
   latest="$(ls -t "$LOG_DIR"/*.log 2>/dev/null | head -1)"
   [ -n "$latest" ] || {
     info "No logs yet in $LOG_DIR"
@@ -1108,6 +1115,7 @@ verify_job() {
   dst="$(resolve_path "$J_DST")"
   parse_extra "$J_EXTRA"
   [ "$J_MODE" = sync ] && EXTRA_ARGS+=(--exclude "/$BACKUP_ROOT_NAME/**")
+  # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
   local log="$LOG_DIR/verify-$name-$(TS).log"
   local -a cmp=(--one-way --log-file "$log" --log-level NOTICE)
   local how="sizes"
@@ -1406,8 +1414,10 @@ EOF
 
 # ---------------------------------------------------------------------------
 main() {
+  # shellcheck disable=SC2178 # cmd is an array only inside _do_job; SC2178 mixes up the two scopes
   local cmd="${1:-menu}"
   shift 2>/dev/null || true
+  # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
   case "$cmd" in
   setup) cmd_setup "$@" ;;
   menu | "") cmd_menu ;;
@@ -1453,6 +1463,7 @@ main() {
   schedule) cmd_schedule "$@" ;;
   help | -h | --help) usage ;;
   *)
+    # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
     err "Unknown command: $cmd"
     usage
     exit 1
