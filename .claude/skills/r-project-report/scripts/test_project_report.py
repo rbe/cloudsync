@@ -3296,7 +3296,15 @@ class HelpGroupsTest(unittest.TestCase):
 LANGUAGE_FILES = {
     "r-node/node.mk": {
         "targets": ["npm", "node-tooling"],
-        "variables": ["NODE", "NODE_IMAGE", "NODE_VERSION", "NODE_DEV_TOOLS"],
+        "variables": [
+            "NODE",
+            "NODE_IMAGE",
+            "NODE_VERSION",
+            "NODE_DEV_TOOLS",
+            "NODE_RUN_ARGS",
+            "NODE_WORKDIR",
+            "NODE_USER",
+        ],
     },
     "r-python/python.mk": {"targets": ["python-tooling"], "variables": []},
     "r-go/go.mk": {
@@ -3324,6 +3332,7 @@ LANGUAGE_FILES = {
             "GRADLE_VERSION",
             "GRADLE_IMAGE",
             "GRADLE_RUN",
+            "GRADLE_RUN_ARGS",
             "PODMAN_SOCKET",
         ],
     },
@@ -3462,7 +3471,7 @@ class LanguageIncludeFileTest(unittest.TestCase):
             )
             for variable in spec["variables"]:
                 self.assertRegex(
-                    text, rf"(?m)^{variable} \?= ", f"{language} {variable}"
+                    text, rf"(?m)^{variable} \?=( |$)", f"{language} {variable}"
                 )
                 self.assertNotRegex(
                     outside_host_mode,
