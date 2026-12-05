@@ -39,7 +39,7 @@ That will:
 - install rclone at `~/.local/bin/rclone` (even if Homebrew already has one — that copy is the Full Disk Access target; `cloudsync setup --upgrade` refreshes it)
 - seed `~/.config/cloudsync/` from `examples/` without overwriting files you already have
 
-`make setup` does the same thing.
+`make install` copies only the script to `~/.local/bin`. It does not fetch rclone or seed the config, so run `./cloudsync setup` for the full first-run path. `./cloudsync setup --upgrade` re-fetches rclone, and `cloudsync doctor` checks the setup.
 
 If `~/.local/bin` is not **first** on your PATH, add this to `~/.zprofile` and open a new terminal:
 
@@ -50,15 +50,15 @@ export PATH="$HOME/.local/bin:$PATH"
 ### After setup
 
 1. **Remotes:** `rclone config` — add NextCloud / Filen / OneDrive. Skip this if every job is local or iCloud-only.
-2. **Full Disk Access:** grant it to **`~/.local/bin/rclone`** (confirm with `cloudsync doctor`).  
-   System Settings → Privacy & Security → Full Disk Access.  
+2. **Full Disk Access:** grant it to **`~/.local/bin/rclone`** (confirm with `cloudsync doctor`).
+   System Settings → Privacy & Security → Full Disk Access.
    Without this, iCloud looks empty and a `sync` job would try to wipe the destination; cloudsync aborts instead. Homebrew rclone is the wrong target — FDA on that path breaks after `brew upgrade rclone`.
 3. **Jobs:** `cloudsync edit` — columns are **TAB**-separated (spaces will not parse). Uncomment an example and fix remote names and paths.
 4. **Check:** `cloudsync doctor` — Full Disk Access, remotes used by jobs, bisync baselines.
 5. **Preview:** `cloudsync dry <job|all>`
 6. **Run:** `cloudsync run <job|all>`
 
-`cloudsync help` lists every command. Shipped waves: [docs/waves.md](docs/waves.md).
+`cloudsync help` lists every command. The rules of the tool are the ADRs in [docs/adr/](docs/adr/), and open work is [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Commands
 
@@ -119,6 +119,23 @@ Sync backups on the destination are **not** auto-pruned (`cloudsync clean backup
 | Bisync listings | `~/Library/Caches/rclone/bisync/` |
 
 Scheduled runs use a LaunchAgent whose PATH includes `~/.local/bin`, so they find the rclone that `setup` installed. Terminal often already has Full Disk Access; launchd does not inherit it — grant FDA to **`~/.local/bin/rclone`**, then `cloudsync schedule kick` and `cloudsync status` to confirm.
+
+## Development
+
+`make help` lists the targets. Every tool runs in Podman, so the host needs only Make, Git, and Podman.
+
+| Target | Purpose |
+| --- | --- |
+| `make build` | check the syntax of `cloudsync` with `bash -n` (replaces the old `make check`) |
+| `make test` | run the bats tests in `tests/`, on Linux, with a fake rclone |
+| `make format` / `make format-fix` | check or rewrite the script with shfmt |
+| `make lint` | run shellcheck |
+| `make gates` | run the six gates |
+| `make install` | copy `cloudsync` to `$(PREFIX)/bin`, `~/.local/bin` by default |
+| `make uninstall` | remove that copy. rclone, the config, the logs, and the launchd agent stay. Remove the schedule with `cloudsync schedule uninstall` |
+| `make skills-update` | update the installed RalfSkills |
+
+The old `make setup`, `make upgrade`, and `make doctor` are script commands now: `./cloudsync setup`, `./cloudsync setup --upgrade`, and `cloudsync doctor`.
 
 ## License
 

@@ -1,0 +1,227 @@
+# The targets of the Make contract, from the command variables the
+# project sets before the include. project.mk and the sdlc.mk of
+# r-github-pipeline both include this file, so the targets are the same
+# on either include. It does not define help.
+#
+# A project changes what these targets do only through the command
+# variables. No project defines one of these targets again, and the
+# The language makefiles set the variables too.
+# A command variable that holds a # writes it as \#, because Make reads
+# an unescaped # as a comment.
+#
+# GNU Make 3.81. See project.mk for the rules of a recipe.
+
+ifndef CONTRACT_MK
+CONTRACT_MK := 1
+
+REGISTRY ?= ghcr.io
+# An unset command variable is empty, so --warn-undefined-variables stays
+# quiet and the stub of its target names the variable to set.
+SETUP_CMD ?=
+BUILD_CMD ?=
+TEST_CMD ?=
+FORMAT_CMD ?=
+FORMAT_FIX_CMD ?=
+LINT_CMD ?=
+INTEGRATION_CMD ?=
+COVERAGE_CMD ?=
+RENDER_DOCS ?=
+PUBLISH_IMAGE ?=
+
+# The directory of this file, relative to the repository root. $(PYTHON)
+# mounts the repository root as its working directory, so a path from the
+# root works there. Read MAKEFILE_LIST here, before another include moves it.
+CONTRACT_DIR := $(patsubst $(abspath .)/%,%,$(abspath $(dir $(lastword $(MAKEFILE_LIST)))))
+DOCS_SOURCE ?= docs
+DOCS_OUT ?= build/docs
+DOCS_OPTIONS ?=
+
+.PHONY: setup build test project-report editorconfig format format-fix lint integration coverage gates gates-check git-hooks
+
+# The project stub. doctor.mk makes doctor the first prerequisite of
+# setup. setup installs no tool on the host: every tool is a Podman
+# image behind a target.
+# help-group: Gates
+setup: ## Resolve dependencies
+ifeq ($(strip $(value SETUP_CMD)),)
+	@printf '%s\n' "setup: stub. Set SETUP_CMD before the include. Resolve this project's dependencies." >&2
+	@exit 1
+else
+	$(SETUP_CMD)
+endif
+
+# Stub. The project sets BUILD_CMD. Empty fails the target.
+build: ## Produce the artifact
+ifeq ($(strip $(value BUILD_CMD)),)
+	@printf '%s\n' "build: stub. Set BUILD_CMD before the include. Produce this project's artifact." >&2
+	@exit 1
+else
+	$(BUILD_CMD)
+endif
+
+# Stub. The project sets TEST_CMD. Empty fails the target.
+# test is the unit tests. integration is the one integration entry.
+test: ## Run the unit tests
+ifeq ($(strip $(value TEST_CMD)),)
+	@printf '%s\n' "test: stub. Set TEST_CMD before the include. Run this project's unit tests." >&2
+	@exit 1
+else
+	$(TEST_CMD)
+endif
+
+editorconfig: ## Check files against .editorconfig
+	$(EDITORCONFIG)
+
+format: ## Check the files with the one formatter
+ifeq ($(strip $(value FORMAT_CMD)),)
+	@printf '%s\n' "format: stub. Set FORMAT_CMD before the include. One existing formatter." >&2
+	@exit 1
+else
+	$(FORMAT_CMD)
+endif
+
+# format checks and changes nothing. format-fix rewrites the files.
+format-fix: ## Rewrite the files with the one formatter
+ifeq ($(strip $(value FORMAT_FIX_CMD)),)
+	@printf '%s\n' "format-fix: stub. Set FORMAT_FIX_CMD before the include. The formatter of format, in write mode." >&2
+	@exit 1
+else
+	$(FORMAT_FIX_CMD)
+endif
+
+lint: ## Run the one linter
+ifeq ($(strip $(value LINT_CMD)),)
+	@printf '%s\n' "lint: stub. Set LINT_CMD before the include. One existing linter." >&2
+	@exit 1
+else
+	$(LINT_CMD)
+endif
+
+integration: ## Run the one integration entry
+ifeq ($(strip $(value INTEGRATION_CMD)),)
+	@printf '%s\n' "integration: stub. Set INTEGRATION_CMD before the include. One integration entry." >&2
+	@exit 1
+else
+	$(INTEGRATION_CMD)
+endif
+
+# The recipe writes build/change.diff with CHANGE_DIFF of tools.mk,
+# then COVERAGE_CMD writes build/coverage/diff.md. diff-cover is DIFF_COVER.
+coverage: ## Report the lines this change touched
+ifeq ($(strip $(value COVERAGE_CMD)),)
+	@printf '%s\n' "coverage: stub. Set COVERAGE_CMD before the include. Write build/coverage/diff.md for the lines this change touched." >&2
+	@exit 1
+else
+	mkdir -p build/coverage
+	rm -f build/coverage/diff.md
+	$(CHANGE_DIFF)
+	$(COVERAGE_CMD)
+endif
+
+# test-changed is test-changed.mk beside this file.
+
+# The six gates in order. Only when all pass, the stamp build/gates.ok
+# gets the tree id of the working tree (scripts/tree-hash.sh). The pre-push
+# hook compares that id with the tree of the pushed commit, so a commit
+# that differs from the checked content, other than in BOARD_FILES, fails.
+# The first failing gate stops the recipe and leaves no stamp.
+# help-group: Gates
+gates: ## Run the six gates, then stamp the working tree
+	rm -f build/gates.ok
+	$(THIS_MAKE) editorconfig
+	$(THIS_MAKE) format
+	$(THIS_MAKE) lint
+	$(THIS_MAKE) test
+	$(THIS_MAKE) integration
+	$(THIS_MAKE) coverage
+	sh $(CONTRACT_DIR)/scripts/gates-stamp.sh write
+
+# Exits non-zero when build/gates.ok is missing or differs from the
+# working tree. r-release runs it before the close.
+# help-group: Gates
+gates-check: ## Check that make gates passed after the last edit
+	@sh $(CONTRACT_DIR)/scripts/gates-stamp.sh check || { printf '%s\n' "gates-check: build/gates.ok is missing or stale. Run make gates." >&2; exit 1; }
+
+# Writes .git/hooks/pre-push, which runs scripts/pre-push.sh with the
+# BOARD_FILES of tools.mk. It replaces a hook that carries the marker line,
+# and prints and skips any other hook, so it never overwrites a hook of the
+# project in silence. setup, gates, and test-changed run it, so the first
+# gate run of any agent installs the hook in a fresh clone. It writes only
+# when the content changes. Outside a git work tree it does nothing.
+# help-group: Gates
+git-hooks: ## Install the pre-push hook that checks build/gates.ok
+	@set -eu; \
+	git rev-parse --git-dir >/dev/null 2>&1 || { printf '%s\n' "git-hooks: not a git work tree, skipped."; exit 0; }; \
+	hook=$$(git rev-parse --git-path hooks/pre-push); \
+	marker='# r-project-setup pre-push'; \
+	if [ -e "$$hook" ] && ! grep -q "$$marker" "$$hook"; then \
+	  printf '%s\n' "git-hooks: $$hook exists and is not from r-project-setup. Skipped. Add: sh $(CONTRACT_DIR)/scripts/pre-push.sh"; exit 0; \
+	fi; \
+	content=$$(printf '#!/bin/sh\n%s\nBOARD_FILES="%s"\nexport BOARD_FILES\nexec sh "$$(git rev-parse --show-toplevel)/$(CONTRACT_DIR)/scripts/pre-push.sh" "$$@"' "$$marker" "$(BOARD_FILES)"); \
+	if [ -f "$$hook" ] && [ "$$(cat "$$hook")" = "$$content" ]; then exit 0; fi; \
+	mkdir -p "$$(dirname "$$hook")"; \
+	printf '%s\n' "$$content" > "$$hook"; \
+	chmod +x "$$hook"; \
+	printf '%s\n' "git-hooks: installed $$hook"
+
+setup: git-hooks
+gates: git-hooks
+test-changed: git-hooks
+
+# Generated. Hand-editing build/project-report.md is a defect.
+# report.mk in the r-project-report skill owns this target when that skill
+# is installed. This recipe is for a project without that include.
+ifndef PROJECT_REPORT_MK
+# help-group: Board
+project-report: ## Write the requirements map and the reviews
+ifeq ($(strip $(value PROJECT_REPORT_CMD)),)
+	@printf '%s\n' "project-report: stub. Set PROJECT_REPORT_CMD before the include. Write build/project-report.md." >&2
+	@exit 1
+else
+	mkdir -p build
+	rm -f build/project-report.md
+	$(PROJECT_REPORT_CMD) > build/project-report.md.tmp || { rm -f build/project-report.md.tmp; exit 1; }
+	mv build/project-report.md.tmp build/project-report.md
+endif
+endif
+
+# Set RENDER_DOCS=1 only when this repository renders docs. A project that
+# sets no DOCS_CMD gets scripts/render_docs.py of this skill: it renders
+# DOCS_SOURCE to DOCS_OUT with DOCS_OPTIONS (such as --lang de) and writes
+# build/summaries/docs.md. A project that sets DOCS_CMD keeps its own renderer.
+# Marker `# help-docs`: help lists this target only when RENDER_DOCS is 1.
+ifeq ($(value RENDER_DOCS),1)
+DOCS_CMD ?=
+ifeq ($(strip $(value DOCS_CMD)),)
+DOCS_CMD = set -eu; \
+	mkdir -p build/summaries; \
+	$(PYTHON) $(CONTRACT_DIR)/scripts/render_docs.py $(DOCS_OPTIONS) $(DOCS_SOURCE) $(DOCS_OUT); \
+	printf '\# docs\n\n%s HTML files.\n' "$$(find $(DOCS_OUT) -type f | wc -l | tr -d ' ')" > build/summaries/docs.md
+endif
+# help-docs
+.PHONY: docs
+# help-group: Gates
+docs: ## Render the docs
+ifeq ($(strip $(value DOCS_CMD)),)
+	@printf '%s\n' "docs: stub. Set DOCS_CMD before the include. Run this project's renderer." >&2
+	@exit 1
+else
+	$(DOCS_CMD)
+endif
+endif
+
+# Real recipe. Set PUBLISH_IMAGE=1 only when an image is published.
+# Marker `# help-login`: help lists this target only when PUBLISH_IMAGE is 1.
+ifeq ($(value PUBLISH_IMAGE),1)
+# help-login
+.PHONY: login
+# help-group: Delivery
+login: ## Log in to the registry
+	@set -eu; \
+	test -n "$(REGISTRY)" || { printf '%s\n' "login: set REGISTRY to the registry host." >&2; exit 1; }; \
+	test -n "$${REGISTRY_USER:-}" || { printf '%s\n' "REGISTRY_USER is required" >&2; exit 1; }; \
+	test -n "$${REGISTRY_TOKEN:-}" || { printf '%s\n' "REGISTRY_TOKEN is required" >&2; exit 1; }; \
+	printf '%s\n' "$$REGISTRY_TOKEN" | podman login "$(REGISTRY)" --username "$$REGISTRY_USER" --password-stdin
+endif
+
+endif

@@ -18,7 +18,8 @@ set -o pipefail
 _src="${BASH_SOURCE[0]}"
 while [ -h "$_src" ]; do
   _dir="$(cd -P "$(dirname "$_src")" >/dev/null 2>&1 && pwd)"
-  _src="$(readlink "$_src")"; case "$_src" in /*) ;; *) _src="$_dir/$_src" ;; esac
+  _src="$(readlink "$_src")"
+  case "$_src" in /*) ;; *) _src="$_dir/$_src" ;; esac
 done
 PROJECT_DIR="$(cd -P "$(dirname "$_src")" >/dev/null 2>&1 && pwd)"
 
@@ -45,20 +46,21 @@ ICLOUD_ROOT="$ICLOUD_MOBILE/com~apple~CloudDocs"
 # rclone tuning / safety defaults
 TRANSFERS=6
 CHECKERS=12
-MAX_DELETE=50           # sync/bisync abort if a run would delete more than this many files
+MAX_DELETE=50 # sync/bisync abort if a run would delete more than this many files
 BACKUP_ROOT_NAME=".cloudsync-backups"
 LAUNCHD_LABEL="com.user.cloudsync"
-FORCE=0                 # set by 'run --force' to bypass the pre-flight safety gate
+FORCE=0 # set by 'run --force' to bypass the pre-flight safety gate
 
 # Log/state retention (override in $CONFIG_FILE)
 AUTO_CLEAN=1               # prune logs automatically after each run/dry
-LOG_RETENTION_DAYS=30     # delete per-run logs older than this many days
+LOG_RETENTION_DAYS=30      # delete per-run logs older than this many days
 LAUNCHD_LOG_MAX_LINES=2000 # cap the appended launchd.out/err logs to this many lines
-LOCK_STALE_HOURS=12       # remove orphaned lock dirs older than this (crashed runs)
-BACKUP_RETENTION_DAYS=90  # default age cutoff for 'backups clean' (sync backup-dir snapshots)
-NOTIFY=auto               # macOS notification on failure/abort: auto (non-interactive only) | always | never
+LOCK_STALE_HOURS=12        # remove orphaned lock dirs older than this (crashed runs)
+BACKUP_RETENTION_DAYS=90   # default age cutoff for 'backups clean' (sync backup-dir snapshots)
+NOTIFY=auto                # macOS notification on failure/abort: auto (non-interactive only) | always | never
 
 # Load user overrides if present
+# shellcheck source=/dev/null
 [ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
 
 # User-writable bin (make setup / cloudsync setup). Always prepend so the
@@ -72,19 +74,20 @@ mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" 2>/dev/null
 
 TS() { date +%Y%m%d-%H%M%S; }
 if [ -t 2 ]; then
-  err()  { printf '\033[31m%s\033[0m\n' "$*" >&2; }
+  err() { printf '\033[31m%s\033[0m\n' "$*" >&2; }
   info() { printf '\033[36m%s\033[0m\n' "$*" >&2; }
-  ok()   { printf '\033[32m%s\033[0m\n' "$*" >&2; }
+  ok() { printf '\033[32m%s\033[0m\n' "$*" >&2; }
 else
-  err()  { printf '%s\n' "$*" >&2; }
+  err() { printf '%s\n' "$*" >&2; }
   info() { printf '%s\n' "$*" >&2; }
-  ok()   { printf '%s\n' "$*" >&2; }
+  ok() { printf '%s\n' "$*" >&2; }
 fi
 
 # Installed command (cloudsync setup → ~/.local/bin/cloudsync); fall back to this file.
 program_path() {
   local inst="${CLOUDSYNC_BIN:-$USER_BIN/cloudsync}"
-  if [ -x "$inst" ]; then printf '%s' "$inst"
+  if [ -x "$inst" ]; then
+    printf '%s' "$inst"
   else printf '%s/cloudsync' "$PROJECT_DIR"; fi
 }
 
@@ -98,8 +101,15 @@ need_rclone() {
 # (caller writes a builtin). Never overwrites an existing dest.
 _seed_file() {
   local dest="$1" src="$2"
-  if [ -f "$dest" ]; then info "keep    $dest"; return 0; fi
-  if [ -f "$src" ]; then cp "$src" "$dest" || return 1; ok "seeded  $dest"; return 0; fi
+  if [ -f "$dest" ]; then
+    info "keep    $dest"
+    return 0
+  fi
+  if [ -f "$src" ]; then
+    cp "$src" "$dest" || return 1
+    ok "seeded  $dest"
+    return 0
+  fi
   return 1
 }
 
@@ -149,12 +159,21 @@ _install_rclone() {
     info "existing $dest is not runnable; re-downloading"
   fi
   case "$(uname -m)" in
-    arm64|aarch64) arch=arm64 ;;
-    x86_64)        arch=amd64 ;;
-    *) err "unsupported architecture $(uname -m) (need arm64 or x86_64)"; return 1 ;;
+  arm64 | aarch64) arch=arm64 ;;
+  x86_64) arch=amd64 ;;
+  *)
+    err "unsupported architecture $(uname -m) (need arm64 or x86_64)"
+    return 1
+    ;;
   esac
-  command -v curl  >/dev/null 2>&1 || { err "curl is required to install rclone"; return 1; }
-  command -v unzip >/dev/null 2>&1 || { err "unzip is required to install rclone"; return 1; }
+  command -v curl >/dev/null 2>&1 || {
+    err "curl is required to install rclone"
+    return 1
+  }
+  command -v unzip >/dev/null 2>&1 || {
+    err "unzip is required to install rclone"
+    return 1
+  }
   url="https://downloads.rclone.org/rclone-current-osx-${arch}.zip"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cloudsync-rclone.XXXXXX") || return 1
   info "Downloading rclone ($arch) — $url"
@@ -178,12 +197,21 @@ _install_rclone() {
     err "rclone binary not found in the archive"
     return 1
   fi
-  mkdir -p "$bindir" || { rm -rf "$tmp"; return 1; }
-  cp "$src_bin" "$dest" || { rm -rf "$tmp"; return 1; }
+  mkdir -p "$bindir" || {
+    rm -rf "$tmp"
+    return 1
+  }
+  cp "$src_bin" "$dest" || {
+    rm -rf "$tmp"
+    return 1
+  }
   chmod 755 "$dest"
   xattr -d com.apple.quarantine "$dest" 2>/dev/null || true
   rm -rf "$tmp"
-  ver="$(_rclone_ver "$dest")" || { err "rclone at $dest failed 'rclone version'"; return 1; }
+  ver="$(_rclone_ver "$dest")" || {
+    err "rclone at $dest failed 'rclone version'"
+    return 1
+  }
   ok "rclone: $dest ($ver)"
 }
 
@@ -199,21 +227,21 @@ _seed_config() {
       printf '#%s\t%s\t%s\t%s\t%s\n' \
         'icloud-to-nx' 'sync' 'iCloudAll' 'Remote:backup/iCloud' \
         '@prefetch --filter-from ~/.config/cloudsync/icloud.filter'
-    } > "$JOBS_FILE" || return 1
+    } >"$JOBS_FILE" || return 1
     ok "seeded  $JOBS_FILE"
   fi
   if ! _seed_file "$CONFIG_DIR/icloud.filter" "$PROJECT_DIR/examples/icloud.filter"; then
     printf '%s\n' \
       '+ /com~apple~CloudDocs/**' \
       '+ /*/Documents/**' \
-      '- **' > "$CONFIG_DIR/icloud.filter" || return 1
+      '- **' >"$CONFIG_DIR/icloud.filter" || return 1
     ok "seeded  $CONFIG_DIR/icloud.filter"
   fi
   if ! _seed_file "$CONFIG_FILE" "$PROJECT_DIR/examples/config"; then
     printf '%s\n' \
       '# Optional cloudsync overrides (sourced as bash). Uncomment to change defaults.' \
       '#MAX_DELETE=50' \
-      '#NOTIFY=auto' > "$CONFIG_FILE" || return 1
+      '#NOTIFY=auto' >"$CONFIG_FILE" || return 1
     ok "seeded  $CONFIG_FILE"
   fi
 }
@@ -224,13 +252,22 @@ cmd_setup() {
   local upgrade=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --upgrade|-u) upgrade=1 ;;
-      -*) err "setup: unknown flag '$1' (use --upgrade)"; return 1 ;;
-      *)  err "setup: unexpected arg '$1'"; return 1 ;;
+    --upgrade | -u) upgrade=1 ;;
+    -*)
+      err "setup: unknown flag '$1' (use --upgrade)"
+      return 1
+      ;;
+    *)
+      err "setup: unexpected arg '$1'"
+      return 1
+      ;;
     esac
     shift
   done
-  [ "$(uname -s)" = Darwin ] || { err "cloudsync setup is for macOS"; return 1; }
+  [ "$(uname -s)" = Darwin ] || {
+    err "cloudsync setup is for macOS"
+    return 1
+  }
   mkdir -p "$USER_BIN" "$CONFIG_DIR" || return 1
   _install_self || return 1
   _install_rclone "$USER_BIN" "$upgrade" || return 1
@@ -255,24 +292,31 @@ CURRENT_LOCK=""
 _release_lock() { [ -n "${1:-}" ] && rm -rf "$1" 2>/dev/null; }
 _on_signal() {
   trap - INT TERM HUP
-  if [ -n "$CURRENT_LOCK" ]; then _release_lock "$CURRENT_LOCK"; CURRENT_LOCK=""; err "interrupted — released lock"; fi
+  if [ -n "$CURRENT_LOCK" ]; then
+    _release_lock "$CURRENT_LOCK"
+    CURRENT_LOCK=""
+    err "interrupted — released lock"
+  fi
   exit 130
 }
 trap _on_signal INT TERM HUP
 
 # Human-friendly "N ago" from an epoch timestamp.
 _ago() {
-  local s=$(( $(date +%s) - ${1:-0} ))
-  if   [ "$s" -lt 60 ];    then echo "${s}s ago"
-  elif [ "$s" -lt 3600 ];  then echo "$((s/60))m ago"
-  elif [ "$s" -lt 86400 ]; then echo "$((s/3600))h ago"
-  else echo "$((s/86400))d ago"; fi
+  local s=$(($(date +%s) - ${1:-0}))
+  if [ "$s" -lt 60 ]; then
+    echo "${s}s ago"
+  elif [ "$s" -lt 3600 ]; then
+    echo "$((s / 60))m ago"
+  elif [ "$s" -lt 86400 ]; then
+    echo "$((s / 3600))h ago"
+  else echo "$((s / 86400))d ago"; fi
 }
 
 # Record a job's last-run outcome:  name rc duration(s) outcome detail
 record_status() {
   mkdir -p "$STATE_DIR/status" 2>/dev/null
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$2" "$3" "$4" "$5" > "$STATE_DIR/status/$1"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$2" "$3" "$4" "$5" >"$STATE_DIR/status/$1"
 }
 
 # Post a macOS notification (failures/aborts). Honors $NOTIFY: never|always|auto.
@@ -281,7 +325,8 @@ notify() {
   [ "$NOTIFY" = never ] && return 0
   [ "$NOTIFY" = always ] || [ ! -t 1 ] || return 0
   local title="$1" msg="$2"
-  title="${title//\"/}"; msg="${msg//\"/}"
+  title="${title//\"/}"
+  msg="${msg//\"/}"
   osascript -e "display notification \"$msg\" with title \"$title\"" >/dev/null 2>&1 || true
 }
 
@@ -293,24 +338,26 @@ notify() {
 #   ~/x, /abs         -> expanded local path
 # ---------------------------------------------------------------------------
 resolve_path() {
+  # shellcheck disable=SC2088 # the job map holds a literal ~/ that this branch expands
   case "$1" in
-    iCloudAll)    printf '%s' "$ICLOUD_MOBILE" ;;
-    iCloudAll/*)  printf '%s/%s' "$ICLOUD_MOBILE" "${1#iCloudAll/}" ;;
-    iCloudDocs)   printf '%s' "$ICLOUD_ROOT" ;;
-    iCloudDocs/*) printf '%s/%s' "$ICLOUD_ROOT" "${1#iCloudDocs/}" ;;
-    "~/"*)       printf '%s/%s' "$HOME" "${1#~/}" ;;
-    *)           printf '%s' "$1" ;;
+  iCloudAll) printf '%s' "$ICLOUD_MOBILE" ;;
+  iCloudAll/*) printf '%s/%s' "$ICLOUD_MOBILE" "${1#iCloudAll/}" ;;
+  iCloudDocs) printf '%s' "$ICLOUD_ROOT" ;;
+  iCloudDocs/*) printf '%s/%s' "$ICLOUD_ROOT" "${1#iCloudDocs/}" ;;
+  "~/"*) printf '%s/%s' "$HOME" "${1#~/}" ;;
+  *) printf '%s' "$1" ;;
   esac
 }
 
 # Is this resolved token an rclone remote (has "name:" before any slash)?
 is_remote() {
   case "$1" in
-    /*|~*) return 1 ;;                 # absolute local path
-    *:*)
-      # remote if the part before first ':' contains no '/'
-      case "${1%%:*}" in */*) return 1 ;; *) return 0 ;; esac ;;
-    *) return 1 ;;
+  /* | ~*) return 1 ;; # absolute local path
+  *:*)
+    # remote if the part before first ':' contains no '/'
+    case "${1%%:*}" in */*) return 1 ;; *) return 0 ;; esac
+    ;;
+  *) return 1 ;;
   esac
 }
 
@@ -318,7 +365,8 @@ is_remote() {
 # Where backups for a given dest live (a remote-root or local-home folder).
 backup_base_for_dest() {
   local dest="$1"
-  if is_remote "$dest"; then printf '%s:%s' "${dest%%:*}" "$BACKUP_ROOT_NAME"
+  if is_remote "$dest"; then
+    printf '%s:%s' "${dest%%:*}" "$BACKUP_ROOT_NAME"
   else printf '%s/%s' "$HOME" "$BACKUP_ROOT_NAME"; fi
 }
 
@@ -332,9 +380,10 @@ prefetch_icloud() {
   local p
   for p in "$@"; do
     case "$p" in
-      "$ICLOUD_MOBILE"*)
-        info "  prefetch: materializing dataless files under $p"
-        brctl download "$p" 2>/dev/null || true ;;
+    "$ICLOUD_MOBILE"*)
+      info "  prefetch: materializing dataless files under $p"
+      brctl download "$p" 2>/dev/null || true
+      ;;
     esac
   done
 }
@@ -349,9 +398,9 @@ prefetch_icloud() {
 job_names() {
   [ -f "$JOBS_FILE" ] || return 0
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in ''|\#*) continue ;; esac
+    case "$name" in '' | \#*) continue ;; esac
     printf '%s\n' "$name"
-  done < "$JOBS_FILE"
+  done <"$JOBS_FILE"
 }
 
 # Parse the jobs.tsv extra column. Sets EXTRA_ARGS (array) and DO_PREFETCH (0/1).
@@ -360,12 +409,17 @@ parse_extra() {
   local extra="${1:-}" _i
   DO_PREFETCH=0
   EXTRA_ARGS=()
-  case " $extra " in *" @prefetch "*) DO_PREFETCH=1; extra="${extra//@prefetch/}" ;; esac
+  case " $extra " in *" @prefetch "*)
+    DO_PREFETCH=1
+    extra="${extra//@prefetch/}"
+    ;;
+  esac
   extra="$(printf '%s' "$extra" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   [ -n "$extra" ] || return 0
   # shellcheck disable=SC2086
-  read -r -a EXTRA_ARGS <<< "$extra"
+  read -r -a EXTRA_ARGS <<<"$extra"
   for _i in "${!EXTRA_ARGS[@]}"; do
+    # shellcheck disable=SC2088,SC2004 # a flag value starts with a literal ~/ that rclone would not expand; the index is a loop variable
     case "${EXTRA_ARGS[$_i]}" in "~/"*) EXTRA_ARGS[$_i]="$HOME/${EXTRA_ARGS[$_i]#\~/}" ;; esac
   done
 }
@@ -373,22 +427,30 @@ parse_extra() {
 # Look up one job; sets globals J_NAME J_MODE J_SRC J_DST J_EXTRA. Returns 1 if absent.
 load_job() {
   local want="$1"
-  [ -f "$JOBS_FILE" ] || { err "No job map: $JOBS_FILE"; return 1; }
+  [ -f "$JOBS_FILE" ] || {
+    err "No job map: $JOBS_FILE"
+    return 1
+  }
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in ''|\#*) continue ;; esac
+    case "$name" in '' | \#*) continue ;; esac
     if [ "$name" = "$want" ]; then
-      J_NAME="$name"; J_MODE="$mode"; J_SRC="$src"; J_DST="$dst"; J_EXTRA="$extra"
+      # shellcheck disable=SC2034 # J_NAME is part of the job record that load_job sets
+      J_NAME="$name"
+      J_MODE="$mode"
+      J_SRC="$src"
+      J_DST="$dst"
+      J_EXTRA="$extra"
       return 0
     fi
-  done < "$JOBS_FILE"
+  done <"$JOBS_FILE"
   err "Unknown job: $want"
   return 1
 }
 
 # True if the jobs.tsv line is blank or a comment (optional leading space, then #).
 _jobs_skip_line() {
-  case "$1" in ''|'#'*) return 0 ;; esac
-  printf '%s' "$1" | grep -qE '^[[:space:]]*(#|$)' 
+  case "$1" in '' | '#'*) return 0 ;; esac
+  printf '%s' "$1" | grep -qE '^[[:space:]]*(#|$)'
 }
 
 _is_placeholder_remote() {
@@ -396,25 +458,33 @@ _is_placeholder_remote() {
   resolved="$(resolve_path "$1")"
   is_remote "$resolved" || return 1
   n="${resolved%%:*}"
-  case "$n" in Remote|remote) return 0 ;; *) return 1 ;; esac
+  case "$n" in Remote | remote) return 0 ;; *) return 1 ;; esac
 }
 
 # Structural check of jobs.tsv (no rclone). Rejects space-separated rows, unknown
 # modes, missing columns, and the placeholder remote Remote:.
 validate_jobs_file() {
   local line lineno=0 name mode src dst extra rc=0
-  [ -f "$JOBS_FILE" ] || { err "No job map: $JOBS_FILE"; return 1; }
+  [ -f "$JOBS_FILE" ] || {
+    err "No job map: $JOBS_FILE"
+    return 1
+  }
   while IFS= read -r line || [ -n "$line" ]; do
-    lineno=$((lineno+1))
+    lineno=$((lineno + 1))
     _jobs_skip_line "$line" && continue
     case "$line" in
-      *$'\t'*) ;;
-      *)
-        err "$JOBS_FILE:$lineno: no TAB — columns must be tab-separated, not spaces"
-        rc=1
-        continue ;;
+    *$'\t'*) ;;
+    *)
+      err "$JOBS_FILE:$lineno: no TAB — columns must be tab-separated, not spaces"
+      rc=1
+      continue
+      ;;
     esac
-    name=""; mode=""; src=""; dst=""; extra=""
+    name=""
+    mode=""
+    src=""
+    dst=""
+    extra=""
     IFS=$'\t' read -r name mode src dst extra <<EOF
 $line
 EOF
@@ -424,14 +494,17 @@ EOF
       continue
     fi
     case "$mode" in
-      copy|sync|bisync) ;;
-      *) err "$JOBS_FILE:$lineno: unknown mode '$mode' (use copy|sync|bisync)"; rc=1 ;;
+    copy | sync | bisync) ;;
+    *)
+      err "$JOBS_FILE:$lineno: unknown mode '$mode' (use copy|sync|bisync)"
+      rc=1
+      ;;
     esac
     if _is_placeholder_remote "$src" || _is_placeholder_remote "$dst"; then
       err "$JOBS_FILE:$lineno: placeholder remote 'Remote:' — set a real rclone remote"
       rc=1
     fi
-  done < "$JOBS_FILE"
+  done <"$JOBS_FILE"
   return $rc
 }
 
@@ -466,8 +539,11 @@ count_objects() {
 # Refuse if a path lists 0 files — the classic "source came back empty because
 # the runner lacks Full Disk Access" trap that makes sync wipe the other side.
 preflight_empty() {
-  local name="$1" path="$2"; shift 2
-  local n; n="$(count_objects "$path" "$@")"; n="${n:-0}"
+  local name="$1" path="$2"
+  shift 2
+  local n
+  n="$(count_objects "$path" "$@")"
+  n="${n:-0}"
   if [ "$n" -eq 0 ]; then
     err "[$name] ABORT: '$path' lists 0 files (empty or unreadable)."
     err "          Refusing — a mirror from here could DELETE the other side."
@@ -481,12 +557,14 @@ preflight_empty() {
 # Full gate for 'sync': source-not-empty + count how many files this run would
 # delete on the destination, and stop (before touching anything) if it's too many.
 preflight_guard() {
-  local name="$1" src="$2" dst="$3"; shift 3
+  local name="$1" src="$2" dst="$3"
+  shift 3
   info "[$name] pre-flight: checking source size and deletion impact…"
   preflight_empty "$name" "$src" "$@" || return 1
   local dlog="$STATE_DIR/preflight-$name.log" ndel
   rclone sync "$src" "$dst" --dry-run --max-delete "$MAX_DELETE" "$@" >"$dlog" 2>&1 || true
-  ndel="$(grep 'Deleted:' "$dlog" | tail -1 | grep -oE '[0-9]+' | head -1)"; ndel="${ndel:-0}"
+  ndel="$(grep 'Deleted:' "$dlog" | tail -1 | grep -oE '[0-9]+' | head -1)"
+  ndel="${ndel:-0}"
   if grep -qiE 'max[- ]delete' "$dlog"; then
     err "[$name] ABORT: this run would exceed --max-delete $MAX_DELETE (rclone refused the dry-run)."
     err "          Deletion preview: $dlog"
@@ -514,20 +592,25 @@ run_job() {
   if ! mkdir "$lock" 2>/dev/null; then
     # Lock exists — is the owning process still alive? If not, it's stale
     # (e.g. a previous run was kill -9'd or the machine lost power); steal it.
-    local opid; opid="$(cat "$lock/pid" 2>/dev/null)"
+    local opid
+    opid="$(cat "$lock/pid" 2>/dev/null)"
     if [ -n "$opid" ] && kill -0 "$opid" 2>/dev/null; then
       err "[$name] already running (pid $opid, lock: $lock) — skipping"
       return 1
     fi
     info "[$name] clearing stale lock (owner ${opid:-unknown} not running)"
     rm -rf "$lock"
-    mkdir "$lock" 2>/dev/null || { err "[$name] cannot acquire lock $lock"; return 1; }
+    mkdir "$lock" 2>/dev/null || {
+      err "[$name] cannot acquire lock $lock"
+      return 1
+    }
   fi
-  printf '%s\n' "$$" > "$lock/pid"
+  printf '%s\n' "$$" >"$lock/pid"
   CURRENT_LOCK="$lock"
   _do_job "$name" "$dry" "$resync"
   local rc=$?
-  _release_lock "$lock"; CURRENT_LOCK=""
+  _release_lock "$lock"
+  CURRENT_LOCK=""
   return $rc
 }
 
@@ -553,22 +636,25 @@ _do_job() {
       else
         err "[$name] no bisync baseline. Run: cloudsync resync $name  (required before the first run)"
       fi
-      [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS-start)) aborted "no bisync baseline"
+      [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "no bisync baseline"
       return 1
     fi
   fi
 
+  # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
   local log="$LOG_DIR/$name-$(TS).log"
 
   # Interactive => live progress; non-tty (launchd) => periodic full stats blocks.
   # (Full stats, not --stats-one-line, so the log carries labeled Transferred:/
   #  Errors:/Deleted: lines that 'status' and the failure summary parse.)
   local ui_flags
-  if [ -t 1 ]; then ui_flags="--progress"
+  if [ -t 1 ]; then
+    ui_flags="--progress"
   else ui_flags="--stats=1m"; fi
 
-  local -a common=(--transfers "$TRANSFERS" --checkers "$CHECKERS" \
-                   --log-file "$log" --log-level INFO $ui_flags)
+  # shellcheck disable=SC2206 # ui_flags holds one rclone flag, and the word split is intended
+  local -a common=(--transfers "$TRANSFERS" --checkers "$CHECKERS"
+    --log-file "$log" --log-level INFO $ui_flags)
   [ "$dry" = 1 ] && common+=(--dry-run)
 
   [ "$DO_PREFETCH" = 1 ] && prefetch_icloud "$src" "$dst"
@@ -578,12 +664,12 @@ _do_job() {
   if [ "$dry" = 0 ] && [ "$FORCE" = 0 ]; then
     local _abort=""
     case "$J_MODE" in
-      sync)   preflight_guard "$name" "$src" "$dst" --exclude "/$BACKUP_ROOT_NAME/**" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
-      bisync) preflight_empty "$name" "$src" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" && \
-              preflight_empty "$name" "$dst" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
+    sync) preflight_guard "$name" "$src" "$dst" --exclude "/$BACKUP_ROOT_NAME/**" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
+    bisync) preflight_empty "$name" "$src" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" &&
+      preflight_empty "$name" "$dst" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
     esac
     if [ -n "$_abort" ]; then
-      record_status "$name" 1 $((SECONDS-start)) aborted "pre-flight safety gate"
+      record_status "$name" 1 $((SECONDS - start)) aborted "pre-flight safety gate"
       notify "cloudsync: $name ABORTED" "pre-flight safety gate blocked the run"
       return 1
     fi
@@ -594,28 +680,29 @@ _do_job() {
 
   local -a cmd
   case "$J_MODE" in
-    copy)
-      cmd=(rclone copy "$src" "$dst" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-      ;;
-    sync)
-      # Keep overwritten/deleted files in a backup dir, and exclude that dir from
-      # the transfer so it never overlaps the destination (fatal for remote-root
-      # dests like 'Filen:') and is never re-synced/deleted between clouds.
-      local bk; bk="$(backup_dir_for "$name" "$dst")"
-      cmd=(rclone sync "$src" "$dst" --backup-dir "$bk" \
-           --exclude "/$BACKUP_ROOT_NAME/**" \
-           --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-      ;;
-    bisync)
-      cmd=(rclone bisync "$src" "$dst" --resilient --recover \
-           --conflict-resolve newer --conflict-loser pathname \
-           --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-      [ "$resync" = 1 ] && cmd+=(--resync)
-      ;;
-    *)
-      err "[$name] unknown mode '$J_MODE' (use copy|sync|bisync)"
-      return 1
-      ;;
+  copy)
+    cmd=(rclone copy "$src" "$dst" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    ;;
+  sync)
+    # Keep overwritten/deleted files in a backup dir, and exclude that dir from
+    # the transfer so it never overlaps the destination (fatal for remote-root
+    # dests like 'Filen:') and is never re-synced/deleted between clouds.
+    local bk
+    bk="$(backup_dir_for "$name" "$dst")"
+    cmd=(rclone sync "$src" "$dst" --backup-dir "$bk"
+      --exclude "/$BACKUP_ROOT_NAME/**"
+      --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    ;;
+  bisync)
+    cmd=(rclone bisync "$src" "$dst" --resilient --recover
+      --conflict-resolve newer --conflict-loser pathname
+      --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    [ "$resync" = 1 ] && cmd+=(--resync)
+    ;;
+  *)
+    err "[$name] unknown mode '$J_MODE' (use copy|sync|bisync)"
+    return 1
+    ;;
   esac
 
   "${cmd[@]}"
@@ -628,12 +715,13 @@ _do_job() {
     del="$(grep -a 'Deleted:' "$log" | tail -1 | grep -oE '[0-9]+' | head -1)"
     errs="$(grep -a 'Errors:' "$log" | tail -1 | grep -oE '[0-9]+' | head -1)"
     detail="${xfer:-0 B}"
-    [ -n "$del" ]  && [ "$del" != 0 ]  && detail="$detail, ${del} deleted"
+    [ -n "$del" ] && [ "$del" != 0 ] && detail="$detail, ${del} deleted"
     [ -n "$errs" ] && [ "$errs" != 0 ] && detail="$detail, ${errs} errors"
   fi
 
-  local outcome; [ $rc -eq 0 ] && outcome=ok || outcome=failed
-  [ "$dry" = 0 ] && record_status "$name" "$rc" $((SECONDS-start)) "$outcome" "$detail"
+  local outcome
+  [ $rc -eq 0 ] && outcome=ok || outcome=failed
+  [ "$dry" = 0 ] && record_status "$name" "$rc" $((SECONDS - start)) "$outcome" "$detail"
   if [ $rc -eq 0 ]; then
     ok "[$name] done (rc=0) — $detail"
   else
@@ -660,23 +748,29 @@ run_set() {
 # Pretty listing
 # ---------------------------------------------------------------------------
 list_jobs() {
-  [ -f "$JOBS_FILE" ] || { err "No job map yet: $JOBS_FILE"; return 1; }
+  [ -f "$JOBS_FILE" ] || {
+    err "No job map yet: $JOBS_FILE"
+    return 1
+  }
   printf '%-16s %-7s %s\n' NAME MODE 'SOURCE  ->  DEST'
   printf '%-16s %-7s %s\n' ---------------- ------- ------------------------------
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in ''|\#*) continue ;; esac
+    case "$name" in '' | \#*) continue ;; esac
     printf '%-16s %-7s %s  ->  %s\n' "$name" "$mode" "$src" "$dst"
-  done < "$JOBS_FILE"
+  done <"$JOBS_FILE"
 }
 
 # Router for read-only listings:  list [jobs|backups|icloud-apps]  (default jobs)
 cmd_list() {
   local what="${1:-jobs}"
   case "$what" in
-    jobs)        list_jobs ;;
-    backups)     backups_list ;;
-    icloud-apps) cmd_icloud_apps ;;
-    *) err "list <jobs|backups|icloud-apps>"; return 1 ;;
+  jobs) list_jobs ;;
+  backups) backups_list ;;
+  icloud-apps) cmd_icloud_apps ;;
+  *)
+    err "list <jobs|backups|icloud-apps>"
+    return 1
+    ;;
   esac
 }
 
@@ -693,22 +787,29 @@ cmd_menu() {
   fi
   need_rclone || return 1
   local rows sel name action
-  rows="$( { printf 'all\tALL\trun every job\n'; \
-             while IFS=$'\t' read -r name mode src dst extra; do
-               case "$name" in ''|\#*) continue ;; esac
-               printf '%s\t%s\t%s -> %s\n' "$name" "$mode" "$src" "$dst"
-             done < "$JOBS_FILE"; } )"
+  rows="$({
+    printf 'all\tALL\trun every job\n'
+    while IFS=$'\t' read -r name mode src dst extra; do
+      case "$name" in '' | \#*) continue ;; esac
+      printf '%s\t%s\t%s -> %s\n' "$name" "$mode" "$src" "$dst"
+    done <"$JOBS_FILE"
+  })"
   sel="$(printf '%s\n' "$rows" | fzf --with-nth=1,2,3 --delimiter='\t' \
-         --header='Pick a sync job (ESC to cancel)' --height=40% --reverse)" || return 0
+    --header='Pick a sync job (ESC to cancel)' --height=40% --reverse)" || return 0
   name="$(printf '%s' "$sel" | cut -f1)"
   [ -n "$name" ] || return 0
-  action="$(printf 'Dry run (safe preview)\nRun for real\nResync (bisync baseline)\n' \
-            | fzf --header="Action for: $name" --height=20% --reverse)" || return 0
+  action="$(printf 'Dry run (safe preview)\nRun for real\nResync (bisync baseline)\n' |
+    fzf --header="Action for: $name" --height=20% --reverse)" || return 0
   case "$action" in
-    Dry*)    run_set "$name" 1 ;;
-    Run*)    run_set "$name" 0 ;;
-    Resync*) [ "$name" = all ] && { err "resync one bisync job at a time"; return 1; }
-             run_job "$name" 0 1 ;;
+  Dry*) run_set "$name" 1 ;;
+  Run*) run_set "$name" 0 ;;
+  Resync*)
+    [ "$name" = all ] && {
+      err "resync one bisync job at a time"
+      return 1
+    }
+    run_job "$name" 0 1
+    ;;
   esac
 }
 
@@ -719,29 +820,42 @@ plist_path() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$LAUNCHD_LABEL
 
 cmd_schedule() {
   local sub="${1:-status}" arg="${2:-manual}" time="${3:-03:00}"
-  local plist; plist="$(plist_path)"
-  local uid; uid="$(id -u)"
+  local plist
+  plist="$(plist_path)"
+  local uid
+  uid="$(id -u)"
   case "$sub" in
-    install)
-      # Build the trigger block based on the chosen cadence.
-      local trigger="" desc=""
-      case "$arg" in
-        manual|disabled|none)
-          trigger=""; desc="manual only — run with: launchctl kickstart gui/$uid/$LAUNCHD_LABEL" ;;
-        hourly)
-          trigger="  <key>StartInterval</key><integer>3600</integer>"; desc="every hour" ;;
-        daily)
-          local h="${time%%:*}" m="${time##*:}"; h="${h#0}"; m="${m#0}"
-          trigger="  <key>StartCalendarInterval</key>
+  install)
+    # Build the trigger block based on the chosen cadence.
+    local trigger="" desc=""
+    case "$arg" in
+    manual | disabled | none)
+      trigger=""
+      desc="manual only — run with: launchctl kickstart gui/$uid/$LAUNCHD_LABEL"
+      ;;
+    hourly)
+      trigger="  <key>StartInterval</key><integer>3600</integer>"
+      desc="every hour"
+      ;;
+    daily)
+      local h="${time%%:*}" m="${time##*:}"
+      h="${h#0}"
+      m="${m#0}"
+      trigger="  <key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>${h:-0}</integer><key>Minute</key><integer>${m:-0}</integer></dict>"
-          desc="daily at $time" ;;
-        *[!0-9]*)
-          err "schedule install: bad cadence '$arg' (manual | hourly | daily [HH:MM] | <seconds>)"; return 1 ;;
-        *)
-          trigger="  <key>StartInterval</key><integer>$arg</integer>"; desc="every ${arg}s" ;;
-      esac
-      mkdir -p "$HOME/Library/LaunchAgents"
-      cat > "$plist" <<PLIST
+      desc="daily at $time"
+      ;;
+    *[!0-9]*)
+      err "schedule install: bad cadence '$arg' (manual | hourly | daily [HH:MM] | <seconds>)"
+      return 1
+      ;;
+    *)
+      trigger="  <key>StartInterval</key><integer>$arg</integer>"
+      desc="every ${arg}s"
+      ;;
+    esac
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat >"$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -762,40 +876,49 @@ $trigger
 </dict>
 </plist>
 PLIST
-      launchctl bootout "gui/$uid/$LAUNCHD_LABEL" 2>/dev/null
-      launchctl bootstrap "gui/$uid" "$plist" && ok "Installed ($LAUNCHD_LABEL): 'cloudsync run all' — $desc"
-      info "plist: $plist"
-      ;;
-    kick|run-now)
-      launchctl kickstart -k "gui/$uid/$LAUNCHD_LABEL" && ok "Kicked off a run via launchd. Watch: cloudsync logs"
-      ;;
-    uninstall)
-      launchctl bootout "gui/$uid/$LAUNCHD_LABEL" 2>/dev/null
-      rm -f "$plist" && ok "Schedule removed."
-      ;;
-    status)
-      if launchctl print "gui/$uid/$LAUNCHD_LABEL" >/dev/null 2>&1; then
-        ok "Schedule loaded ($LAUNCHD_LABEL)"
-        launchctl print "gui/$uid/$LAUNCHD_LABEL" | grep -iE 'state|runs|interval|calendar' || true
-      else
-        info "Not loaded. Install with: cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]"
-      fi
-      ;;
-    *) err "schedule: install [manual|hourly|daily [HH:MM]|<seconds>] | kick | uninstall | status" ; return 1 ;;
+    launchctl bootout "gui/$uid/$LAUNCHD_LABEL" 2>/dev/null
+    launchctl bootstrap "gui/$uid" "$plist" && ok "Installed ($LAUNCHD_LABEL): 'cloudsync run all' — $desc"
+    info "plist: $plist"
+    ;;
+  kick | run-now)
+    launchctl kickstart -k "gui/$uid/$LAUNCHD_LABEL" && ok "Kicked off a run via launchd. Watch: cloudsync logs"
+    ;;
+  uninstall)
+    launchctl bootout "gui/$uid/$LAUNCHD_LABEL" 2>/dev/null
+    rm -f "$plist" && ok "Schedule removed."
+    ;;
+  status)
+    if launchctl print "gui/$uid/$LAUNCHD_LABEL" >/dev/null 2>&1; then
+      ok "Schedule loaded ($LAUNCHD_LABEL)"
+      launchctl print "gui/$uid/$LAUNCHD_LABEL" | grep -iE 'state|runs|interval|calendar' || true
+    else
+      info "Not loaded. Install with: cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]"
+    fi
+    ;;
+  *)
+    err "schedule: install [manual|hourly|daily [HH:MM]|<seconds>] | kick | uninstall | status"
+    return 1
+    ;;
   esac
 }
 
 cmd_logs() {
-  local latest; latest="$(ls -t "$LOG_DIR"/*.log 2>/dev/null | head -1)"
-  [ -n "$latest" ] || { info "No logs yet in $LOG_DIR"; return 0; }
-  info "Tailing $latest (Ctrl-C to stop)"; tail -f "$latest"
+  local latest
+  # shellcheck disable=SC2012 # ls -t picks the newest log; the log names are made by TS and have no odd characters
+  latest="$(ls -t "$LOG_DIR"/*.log 2>/dev/null | head -1)"
+  [ -n "$latest" ] || {
+    info "No logs yet in $LOG_DIR"
+    return 0
+  }
+  info "Tailing $latest (Ctrl-C to stop)"
+  tail -f "$latest"
 }
 
 # rclone bisync listings (macOS: ~/Library/Caches/rclone/bisync).
 _bisync_workdir() {
   case "$(uname -s)" in
-    Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
-    *)      printf '%s/rclone/bisync' "${XDG_CACHE_HOME:-$HOME/.cache}" ;;
+  Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
+  *) printf '%s/rclone/bisync' "${XDG_CACHE_HOME:-$HOME/.cache}" ;;
   esac
 }
 
@@ -824,8 +947,11 @@ _doctor_job() {
   local rsrc rdst side rname rc=0 bstat
   printf '  job       %s  (%s)  %s -> %s\n' "$name" "$mode" "$src" "$dst"
   case "$mode" in
-    copy|sync|bisync) ;;
-    *) err "              unknown mode '$mode' (use copy|sync|bisync)"; return 1 ;;
+  copy | sync | bisync) ;;
+  *)
+    err "              unknown mode '$mode' (use copy|sync|bisync)"
+    return 1
+    ;;
   esac
   if [ -z "$src" ] || [ -z "$dst" ]; then
     err "              missing source or dest column"
@@ -837,10 +963,11 @@ _doctor_job() {
     is_remote "$side" || continue
     rname="${side%%:*}"
     case "$rname" in
-      Remote|remote)
-        err "              placeholder remote '$rname:' — edit the job map"
-        rc=1
-        continue ;;
+    Remote | remote)
+      err "              placeholder remote '$rname:' — edit the job map"
+      rc=1
+      continue
+      ;;
     esac
     if _remote_listed "$rname"; then
       ok "              remote ${rname}: configured"
@@ -870,10 +997,10 @@ _doctor_jobs() {
   [ -f "$JOBS_FILE" ] || return 0
   validate_jobs_file || rc=1
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in ''|\#*) continue ;; esac
-    n=$((n+1))
+    case "$name" in '' | \#*) continue ;; esac
+    n=$((n + 1))
     _doctor_job "$name" "$mode" "$src" "$dst" || rc=1
-  done < "$JOBS_FILE"
+  done <"$JOBS_FILE"
   if [ "$n" -eq 0 ]; then
     info "  jobs      none active (uncomment a line in the job map)"
   fi
@@ -937,7 +1064,8 @@ cmd_icloud_apps() {
   info "(folder on disk  ->  items in its Documents)"
   local name docs n
   while IFS= read -r name; do
-    name="${name%/}"; [ -n "$name" ] || continue
+    name="${name%/}"
+    [ -n "$name" ] || continue
     docs="$ICLOUD_MOBILE/$name/Documents"
     if rclone lsf "$docs" >/dev/null 2>&1; then
       n="$(rclone lsf "$docs" 2>/dev/null | grep -c .)"
@@ -954,8 +1082,20 @@ cmd_status() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     if [ -f "$sdir/$name" ]; then
-      IFS=$'\t' read -r epoch rc dur outcome detail < "$sdir/$name"
-      case "$outcome" in ok) c=32; word=OK ;; aborted) c=33; word=ABORTED ;; *) c=31; word=FAILED ;; esac
+      IFS=$'\t' read -r epoch rc dur outcome detail <"$sdir/$name"
+      case "$outcome" in ok)
+        c=32
+        word=OK
+        ;;
+      aborted)
+        c=33
+        word=ABORTED
+        ;;
+      *)
+        c=31
+        word=FAILED
+        ;;
+      esac
       printf '%-16s \033[%sm%-8s\033[0m %-10s %-7s %s\n' \
         "$name" "$c" "$word" "$(_ago "$epoch")" "${dur}s" "${detail:-}"
     else
@@ -970,16 +1110,21 @@ verify_job() {
   local name="$1" deep="${2:-0}"
   need_rclone || return 1
   load_job "$name" || return 1
-  local src dst; src="$(resolve_path "$J_SRC")"; dst="$(resolve_path "$J_DST")"
+  local src dst
+  src="$(resolve_path "$J_SRC")"
+  dst="$(resolve_path "$J_DST")"
   parse_extra "$J_EXTRA"
   [ "$J_MODE" = sync ] && EXTRA_ARGS+=(--exclude "/$BACKUP_ROOT_NAME/**")
+  # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
   local log="$LOG_DIR/verify-$name-$(TS).log"
   local -a cmp=(--one-way --log-file "$log" --log-level NOTICE)
-  local how="sizes"; if [ "$deep" = 1 ]; then how="hashes"; else cmp+=(--size-only); fi
+  local how="sizes"
+  if [ "$deep" = 1 ]; then how="hashes"; else cmp+=(--size-only); fi
   info "[$name] verify ($how, one-way): $src  vs  $dst"
   rclone check "$src" "$dst" "${cmp[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
   local rc=$?
-  if [ $rc -eq 0 ]; then ok "[$name] verify OK — destination has every source file (matching $how)"
+  if [ $rc -eq 0 ]; then
+    ok "[$name] verify OK — destination has every source file (matching $how)"
   else err "[$name] verify: differences found (rc=$rc) — see $log"; fi
   return $rc
 }
@@ -988,14 +1133,22 @@ cmd_verify() {
   local deep=0 target="" a
   for a in "$@"; do
     case "$a" in
-      --deep) deep=1 ;;
-      -*) err "verify: unknown flag '$a' (use --deep)"; return 1 ;;
-      *) target="$a" ;;
+    --deep) deep=1 ;;
+    -*)
+      err "verify: unknown flag '$a' (use --deep)"
+      return 1
+      ;;
+    *) target="$a" ;;
     esac
   done
-  [ -n "$target" ] || { err "verify <job|all> [--deep]"; return 1; }
+  [ -n "$target" ] || {
+    err "verify <job|all> [--deep]"
+    return 1
+  }
   if [ "$target" = all ]; then
-    local rc=0 n; for n in $(job_names); do verify_job "$n" "$deep" || rc=1; done; return $rc
+    local rc=0 n
+    for n in $(job_names); do verify_job "$n" "$deep" || rc=1; done
+    return $rc
   fi
   verify_job "$target" "$deep"
 }
@@ -1013,22 +1166,24 @@ prune_state() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     if [ "$dry" = 1 ]; then printf '  rm   %s\n' "$f" >&2; else rm -f "$f"; fi
-    n=$((n+1))
+    n=$((n + 1))
   done < <(find "$LOG_DIR" -type f -name '*.log' ! -name 'launchd.*.log' -mtime +"$days" 2>/dev/null)
   # 2) cap the launchd append logs
   for f in "$LOG_DIR"/launchd.out.log "$LOG_DIR"/launchd.err.log; do
     [ -f "$f" ] || continue
-    lines="$(wc -l < "$f" 2>/dev/null | tr -d ' ')"; lines="${lines:-0}"
+    lines="$(wc -l <"$f" 2>/dev/null | tr -d ' ')"
+    lines="${lines:-0}"
     if [ "$lines" -gt "$LAUNCHD_LOG_MAX_LINES" ]; then
-      if [ "$dry" = 1 ]; then printf '  trim %s (%s -> %s lines)\n' "$f" "$lines" "$LAUNCHD_LOG_MAX_LINES" >&2
-      else tail -n "$LAUNCHD_LOG_MAX_LINES" "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"; fi
+      if [ "$dry" = 1 ]; then
+        printf '  trim %s (%s -> %s lines)\n' "$f" "$lines" "$LAUNCHD_LOG_MAX_LINES" >&2
+      else tail -n "$LAUNCHD_LOG_MAX_LINES" "$f" >"$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"; fi
     fi
   done
   # 3) orphaned locks from crashed runs
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     if [ "$dry" = 1 ]; then printf '  unlock %s\n' "$d" >&2; else rm -rf "$d" 2>/dev/null; fi
-  done < <(find "$LOCK_DIR" -mindepth 1 -type d -mmin +$((LOCK_STALE_HOURS*60)) 2>/dev/null)
+  done < <(find "$LOCK_DIR" -mindepth 1 -type d -mmin +$((LOCK_STALE_HOURS * 60)) 2>/dev/null)
   [ "$dry" = 1 ] && info "(dry-run) $n run-log(s) would be removed"
   return 0
 }
@@ -1036,10 +1191,19 @@ prune_state() {
 # Router for pruning:  clean [logs|backups] [options]  (default logs)
 cmd_clean() {
   case "${1:-logs}" in
-    logs)    shift 2>/dev/null || true; clean_logs "$@" ;;
-    backups) shift; backups_clean "$@" ;;
-    -*)      clean_logs "$@" ;;   # back-compat: `clean --days N` == `clean logs ...`
-    *) err "clean <logs|backups> [options]"; return 1 ;;
+  logs)
+    shift 2>/dev/null || true
+    clean_logs "$@"
+    ;;
+  backups)
+    shift
+    backups_clean "$@"
+    ;;
+  -*) clean_logs "$@" ;; # back-compat: `clean --days N` == `clean logs ...`
+  *)
+    err "clean <logs|backups> [options]"
+    return 1
+    ;;
   esac
 }
 
@@ -1047,11 +1211,18 @@ clean_logs() {
   local days="$LOG_RETENTION_DAYS" dry=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --days)    shift; days="${1:-$days}" ;;
-      --days=*)  days="${1#--days=}" ;;
-      --dry-run|-n) dry=1 ;;
-      *) err "clean logs: unknown arg '$1' (use --days N | --dry-run)"; return 1 ;;
-    esac; shift
+    --days)
+      shift
+      days="${1:-$days}"
+      ;;
+    --days=*) days="${1#--days=}" ;;
+    --dry-run | -n) dry=1 ;;
+    *)
+      err "clean logs: unknown arg '$1' (use --days N | --dry-run)"
+      return 1
+      ;;
+    esac
+    shift
   done
   info "Cleanup: logs older than ${days}d, cap launchd logs at ${LAUNCHD_LOG_MAX_LINES} lines, clear stale locks."
   info "Before:  logs $(du -sh "$LOG_DIR" 2>/dev/null | awk '{print $1}')  state $(du -sh "$STATE_DIR" 2>/dev/null | awk '{print $1}')"
@@ -1071,13 +1242,17 @@ backups_bases() {
   local name mode src dst extra base seen=""
   [ -f "$JOBS_FILE" ] || return 0
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in ''|\#*) continue ;; esac
+    case "$name" in '' | \#*) continue ;; esac
     base="$(backup_base_for_dest "$(resolve_path "$dst")")"
     case "
 $seen" in *"
-$base"*) ;; *) seen="$seen
-$base"; printf '%s\n' "$base" ;; esac
-  done < "$JOBS_FILE"
+$base"*) ;; *)
+      seen="$seen
+$base"
+      printf '%s\n' "$base"
+      ;;
+    esac
+  done <"$JOBS_FILE"
 }
 
 # Emit every snapshot as:  base <TAB> job <TAB> timestamp
@@ -1086,9 +1261,11 @@ backups_enumerate() {
   while IFS= read -r base; do
     [ -n "$base" ] || continue
     while IFS= read -r job; do
-      job="${job%/}"; [ -n "$job" ] || continue
+      job="${job%/}"
+      [ -n "$job" ] || continue
       while IFS= read -r ts; do
-        ts="${ts%/}"; [ -n "$ts" ] || continue
+        ts="${ts%/}"
+        [ -n "$ts" ] || continue
         printf '%s\t%s\t%s\n' "$base" "$job" "$ts"
       done < <(rclone lsf --dirs-only "$base/$job" 2>/dev/null)
     done < <(rclone lsf --dirs-only "$base" 2>/dev/null)
@@ -1100,14 +1277,19 @@ backup_ts_epoch() { date -j -f '%Y%m%d-%H%M%S' "$1" +%s 2>/dev/null; }
 
 backups_list() {
   need_rclone || return 1
-  local rows; rows="$(backups_enumerate)"
-  if [ -z "$rows" ]; then info "No backup snapshots found for any job's destination."; return 0; fi
-  local now; now="$(date +%s)"
+  local rows
+  rows="$(backups_enumerate)"
+  if [ -z "$rows" ]; then
+    info "No backup snapshots found for any job's destination."
+    return 0
+  fi
+  local now
+  now="$(date +%s)"
   printf '%-20s %-17s %5s %10s   %s\n' JOB SNAPSHOT AGE SIZE LOCATION
   printf '%s\n' "$rows" | while IFS=$'\t' read -r base job ts; do
     local e age size
     e="$(backup_ts_epoch "$ts")"
-    if [ -n "$e" ]; then age="$(( (now - e) / 86400 ))d"; else age="?"; fi
+    if [ -n "$e" ]; then age="$(((now - e) / 86400))d"; else age="?"; fi
     size="$(rclone size "$base/$job/$ts" 2>/dev/null | awk '/Total size/{print $3" "$4}')"
     printf '%-20s %-17s %5s %10s   %s\n' "$job" "$ts" "$age" "${size:-?}" "$base/$job/$ts"
   done
@@ -1118,17 +1300,29 @@ backups_clean() {
   local days="$BACKUP_RETENTION_DAYS" keep="" dry=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --days)     shift; days="${1:-$days}" ;;
-      --days=*)   days="${1#--days=}" ;;
-      --keep)     shift; keep="${1:-}" ;;
-      --keep=*)   keep="${1#--keep=}" ;;
-      --dry-run|-n) dry=1 ;;
-      *) err "backups clean: unknown arg '$1' (use --days N | --keep K | --dry-run)"; return 1 ;;
-    esac; shift
+    --days)
+      shift
+      days="${1:-$days}"
+      ;;
+    --days=*) days="${1#--days=}" ;;
+    --keep)
+      shift
+      keep="${1:-}"
+      ;;
+    --keep=*) keep="${1#--keep=}" ;;
+    --dry-run | -n) dry=1 ;;
+    *)
+      err "backups clean: unknown arg '$1' (use --days N | --keep K | --dry-run)"
+      return 1
+      ;;
+    esac
+    shift
   done
 
-  local dlabel=""; [ "$dry" = 1 ] && dlabel=" (dry-run)"
-  if [ "$dry" = 1 ]; then purge() { printf '  would purge: %s\n' "$1" >&2; }
+  local dlabel=""
+  [ "$dry" = 1 ] && dlabel=" (dry-run)"
+  if [ "$dry" = 1 ]; then
+    purge() { printf '  would purge: %s\n' "$1" >&2; }
   else purge() { rclone purge "$1" 2>/dev/null && printf '  purged: %s\n' "$1" >&2; }; fi
 
   if [ -n "$keep" ]; then
@@ -1138,7 +1332,7 @@ backups_clean() {
       local i=0 ts
       rclone lsf --dirs-only "$base/$job" 2>/dev/null | sed 's:/$::' | sort -r | while read -r ts; do
         [ -n "$ts" ] || continue
-        i=$((i+1))
+        i=$((i + 1))
         [ "$i" -le "$keep" ] && continue
         purge "$base/$job/$ts"
       done
@@ -1146,11 +1340,13 @@ backups_clean() {
   else
     # Purge snapshots older than N days (timestamp parsed from the dir name).
     info "backups clean: purging snapshots older than ${days} day(s)${dlabel}"
-    local now; now="$(date +%s)"
+    local now
+    now="$(date +%s)"
     backups_enumerate | while IFS=$'\t' read -r base job ts; do
       local e age
-      e="$(backup_ts_epoch "$ts")"; [ -n "$e" ] || continue
-      age="$(( (now - e) / 86400 ))"
+      e="$(backup_ts_epoch "$ts")"
+      [ -n "$e" ] || continue
+      age="$(((now - e) / 86400))"
       [ "$age" -ge "$days" ] && purge "$base/$job/$ts"
     done
   fi
@@ -1164,7 +1360,7 @@ backups_clean() {
   ok "backups clean done."
 }
 
-
+# editorconfig-checker-disable
 usage() {
   cat <<EOF
 cloudsync — rclone sync orchestrator (iCloud / NextCloud / Filen / OneDrive)
@@ -1216,36 +1412,64 @@ JOB MAP FORMAT  (tab-separated)
   Add '@prefetch' to extra to materialize dataless iCloud files first.
 EOF
 }
+# editorconfig-checker-enable
 
 # ---------------------------------------------------------------------------
 main() {
-  local cmd="${1:-menu}"; shift 2>/dev/null || true
+  # shellcheck disable=SC2178 # cmd is an array only inside _do_job; SC2178 mixes up the two scopes
+  local cmd="${1:-menu}"
+  shift 2>/dev/null || true
+  # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
   case "$cmd" in
-    setup)     cmd_setup "$@" ;;
-    menu|"")   cmd_menu ;;
-    list|ls)   cmd_list "$@" ;;
-    dry)       [ $# -ge 1 ] || { err "dry <job|all>"; exit 1; }; run_set "$1" 1 ;;
-    run)
-      local target="" a
-      for a in "$@"; do
-        case "$a" in
-          --force|-f) FORCE=1 ;;
-          -*) err "run: unknown flag '$a'"; exit 1 ;;
-          *)  target="$a" ;;
-        esac
-      done
-      [ -n "$target" ] || { err "run <job|all> [--force]"; exit 1; }
-      run_set "$target" 0 ;;
-    resync)    [ $# -ge 1 ] || { err "resync <job>"; exit 1; }; run_job "$1" 0 1 ;;
-    verify)    cmd_verify "$@" ;;
-    status)    cmd_status ;;
-    edit)      cmd_edit ;;
-    logs)      cmd_logs ;;
-    doctor)    cmd_doctor ;;
-    clean)     cmd_clean "$@" ;;
-    schedule)  cmd_schedule "$@" ;;
-    help|-h|--help) usage ;;
-    *)         err "Unknown command: $cmd"; usage; exit 1 ;;
+  setup) cmd_setup "$@" ;;
+  menu | "") cmd_menu ;;
+  list | ls) cmd_list "$@" ;;
+  dry)
+    [ $# -ge 1 ] || {
+      err "dry <job|all>"
+      exit 1
+    }
+    run_set "$1" 1
+    ;;
+  run)
+    local target="" a
+    for a in "$@"; do
+      case "$a" in
+      --force | -f) FORCE=1 ;;
+      -*)
+        err "run: unknown flag '$a'"
+        exit 1
+        ;;
+      *) target="$a" ;;
+      esac
+    done
+    [ -n "$target" ] || {
+      err "run <job|all> [--force]"
+      exit 1
+    }
+    run_set "$target" 0
+    ;;
+  resync)
+    [ $# -ge 1 ] || {
+      err "resync <job>"
+      exit 1
+    }
+    run_job "$1" 0 1
+    ;;
+  verify) cmd_verify "$@" ;;
+  status) cmd_status ;;
+  edit) cmd_edit ;;
+  logs) cmd_logs ;;
+  doctor) cmd_doctor ;;
+  clean) cmd_clean "$@" ;;
+  schedule) cmd_schedule "$@" ;;
+  help | -h | --help) usage ;;
+  *)
+    # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
+    err "Unknown command: $cmd"
+    usage
+    exit 1
+    ;;
   esac
 }
 main "$@"

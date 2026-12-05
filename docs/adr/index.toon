@@ -1,0 +1,7 @@
+adr_index[6]{id,status,title,adrs,skills,roadmap}:
+  ADR-0001,Accepted,cloudsync is a bash script for bash 3.2,,r-shell;r-develop;r-review,
+  ADR-0002,Accepted,cloudsync is a macOS command line tool with a fixed set of commands,ADR-0001,r-shell;r-develop;r-review,
+  ADR-0003,Accepted,cloudsync uses its own copy of rclone and installs itself as a copy,ADR-0001,r-shell;r-develop;r-review;r-security,W-2
+  ADR-0004,Accepted,"A real run is guarded by a safety gate, a backup folder, and a lock",ADR-0002,r-shell;r-develop;r-review;r-security,
+  ADR-0005,Accepted,The job map is a tab-separated file that cloudsync checks before it runs,ADR-0002,r-shell;r-develop;r-review,
+  ADR-0006,Accepted,cloudsync keeps its files in the XDG folders and the macOS log folder,ADR-0002,r-shell;r-develop;r-review,
