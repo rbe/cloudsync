@@ -4,9 +4,9 @@ dependencies:
 - repo_url: rbe/ralfskills
   name: ralfskills
   host: github.com
-  resolved_commit: 6aa88b3dc142852bf63dc1da9e620d93982f8b6f
-  resolved_ref: 6aa88b3dc142852bf63dc1da9e620d93982f8b6f
-  version: unknown
+  resolved_commit: 45138b985116b5af525cbc35121c26ef3af1b3ac
+  resolved_ref: v0.18.0
+  version: 0.0.0
   package_type: skill_bundle
   deployed_files:
   - .claude/hooks/ralfskills/hooks/scripts/block-bare-git-add.sh
