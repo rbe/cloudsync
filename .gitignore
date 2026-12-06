@@ -7,3 +7,6 @@
 # APM dependencies
 apm_modules/
 build/
+
+# The memory files of the owner's agent tool stay on the machine.
+.claude/memory/
