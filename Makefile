@@ -56,7 +56,12 @@ TEST_CHANGED_CMD = chosen=$$($(PYTHON) .claude/skills/r-project-report/scripts/c
 	if [ -z "$$chosen" ]; then printf '%s\n' "test-changed: no test covers the changed files. make test runs the full suite."; \
 	else printf 'test-changed: %s\n' "$$chosen"; $(BATS) $$chosen; fi
 
-include .claude/skills/r-project-setup/project.mk
+# The pipeline jobs of .github/workflows/ci.yml. cloudsync ships with
+# make install, so there is no publish job and no docs job.
+SDLC_JOBS = setup build test
+SDLC_CI = setup build editorconfig format lint test integration coverage report
+
+include .claude/skills/r-github-pipeline/sdlc.mk
 include .claude/skills/r-shell/shell.mk
 
 # Project targets.
