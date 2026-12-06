@@ -762,6 +762,64 @@ class ReviewRulesTest(unittest.TestCase):
             release.index("Merge the branch into the default branch."),
         )
 
+    def merge_order(self):
+        return (ROOT / "skills/r-review/references/merge-order.md").read_text(
+            encoding="utf-8"
+        )
+
+    def test_review_writes_the_merge_order_into_each_pull_request(self):
+        """id: R-168"""
+        review = self.skill("r-review")
+        self.assertIn("write the block `Merge order` into the body of each", review)
+        self.assertLess(
+            review.index("run `make pull-request`, then"),
+            review.index("write the block `Merge order`"),
+        )
+        block = self.merge_order()
+        self.assertIn("Each pull request of the task has the full block", block)
+        self.assertIn("`Merge after: <owner/repo>#<number>`", block)
+        self.assertIn("This pull request is step 3 of 5. It waits for step 2.", block)
+
+    def test_a_pin_of_an_unmerged_commit_keeps_the_pull_request_a_draft(self):
+        """id: R-169"""
+        develop = self.skill("r-develop")
+        self.assertIn("names a tag, or a commit on the default branch", develop)
+        self.assertIn("`Temporary (until <owner/repo>#NNN)`", develop)
+        self.assertIn("opens the pull request as a draft", develop)
+        self.assertIn("make it a draft", self.skill("r-review"))
+        self.assertIn("GitHub does not merge a draft", self.merge_order())
+
+    def test_a_pinned_branch_merges_with_a_merge_commit(self):
+        """id: R-170"""
+        release = self.skill("r-release")
+        self.assertIn(
+            "merge with a merge commit, never with a squash or a rebase", release
+        )
+        self.assertIn("do not squash or rebase", self.merge_order())
+        pipeline = (ROOT / "skills/r-github-pipeline/sdlc.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-f merge_method=merge", pipeline)
+
+    def test_the_merge_order_names_the_tag_commands_of_the_owner(self):
+        """id: R-171"""
+        commands = (
+            "`git pull`, `make check-tag TAG=vX.Y.Z`, `git tag vX.Y.Z`, "
+            "and `git push origin vX.Y.Z`"
+        )
+        self.assertIn(commands, self.merge_order())
+        release = self.skill("r-release")
+        self.assertIn("tell the owner the tag and the commands", release)
+        self.assertIn("This skill creates none.", release)
+
+    def test_the_merge_order_puts_owner_steps_before_the_first_merge(self):
+        """id: R-172"""
+        block = self.merge_order()
+        self.assertIn(
+            "The steps that only the owner can do come before the first merge", block
+        )
+        self.assertIn("`DEPS_TOKEN`", block)
+
 
 class GeneralRulesTest(unittest.TestCase):
     def test_the_entry_file_and_its_template_import_the_rules_file(self):
@@ -1508,6 +1566,13 @@ class MakeAndPodmanInterfaceTest(unittest.TestCase):
         self.assertTrue(start[0].strip().startswith("podman run --rm "))
         self.assertIn(f" {image} ", start[0])
         self.assertIn(f"apm-cli=={version} ", start[0])
+
+    def test_the_collection_manifest_names_the_package_and_its_version(self):
+        """id: R-173"""
+        manifest = (ROOT / "apm.yml").read_text(encoding="utf-8")
+        self.assertRegex(manifest, r"(?m)^name: ralfskills$")
+        self.assertRegex(manifest, r"(?m)^version: \d+\.\d+\.\d+$")
+        self.assertNotRegex(manifest, r"(?m)^dependencies:")
 
     def test_the_readme_updates_the_skills_through_make(self):
         """id: R-72"""

@@ -24,10 +24,6 @@ indent_size = unset
 indent_style = unset
 indent_size = unset
 
-# The memory files of the owner are written by another tool, and they keep their text.
-[.claude/memory/*.md]
-trim_trailing_whitespace = unset
-
 # The comments of an example file line up with the text above them.
 [examples/*]
 indent_style = unset
