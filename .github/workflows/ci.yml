@@ -1,24 +1,55 @@
-# One pipeline for a shell script. cloudsync ships with make install, so
-# the pipeline has no publish job and no image.
-# Jobs: setup, then build and test beside each other, then report. The job
+# One pipeline for any language. Delivery is the container image.
+# Jobs: setup, then build and test (and docs) beside each other, then
+# publish-container (needs build and test), then report. The job
 # skills-update stands apart: it runs on a schedule, needs no other job,
 # and is not in the needs of report.
+# Blocks between "keep" and "end" comment lines are optional: keep a
+# block or delete it with both of its comment lines. With every optional
+# block deleted, this file is the plain image pipeline. Node keeps the
+# Node block (NODE_VERSION). A project whose make setup packs its
+# dependencies into build/deps/, for example Node or Python, keeps the
+# Deps blocks: setup uploads that directory as the artifact deps, and
+# the jobs after it download it. A Gradle project keeps the Gradle
+# blocks: setup restores and saves the Gradle cache, and build and test
+# only restore it.
+# A Gradle project that publishes a GitHub release with the
+# JAR keeps the Release blocks, and the JAR blocks if the image is built
+# from the tested JAR. With the JAR blocks deleted, build hands the image
+# tar to publish-container.
+# A repository that renders docs keeps the Docs blocks: the docs job runs
+# `make docs` beside build and test and uploads build/docs. Without them
+# there is no docs job.
 # skills-update runs make skills-update-ci every night and on
 # workflow_dispatch with the job skills-update. It keeps the pin of
 # rbe/ralfskills in apm.yml on the newest tag. references/workflow.md of
 # r-github-pipeline states its rules, SKILLS_TOKEN, and CHECKS_TOKEN.
+# publish-container runs when workflow_dispatch selects it: a human
+# starts it, so a large image stays inside the GitHub quotas. It runs on
+# a push to the default branch only when the repository variable
+# AUTO_PUBLISH is true. A tag push does not start a run; after tagging
+# vX.Y.Z, dispatch publish-container. Any other branch skips it.
+# A default-branch publish tags <X.Y.Z>-<run> and latest, then keeps that
+# run and the next-lower run on the same line. A manual publish from any
+# other ref tags the version only: it does not move latest and cleanup
+# deletes nothing. A skipped or failed publish deletes nothing.
 # report is last and still runs when an earlier job fails or is skipped.
 # setup runs make ci-scope after the artifact cleanup. If a push changes
 # only board files and the CI run of its base commit passed, setup skips
 # make setup, and build and test skip. A skipped job counts as passed
 # for make ci-status and make pull-request-merge.
 # The Make contract is the r-project-setup skill: help is the default goal.
-# setup, build, and test are that skill's target names. This
+# setup, build, test, and login are that skill's target names. This
 # workflow calls make; it does not define the contract. Every step is
-# checkout, an artifact upload or download, or make. The language runs
-# inside the targets, in Podman.
+# checkout, an artifact upload or download, a Gradle cache restore or
+# save, or make. The language runs
+# inside the targets, in Podman. Replace OWNER and NAME.
 # The name publish-github stays in the contains() lists of build and
-# test. No job has that name, so the name never matches.
+# test. Without the Release blocks no job has that name, so the name
+# never matches.
+
+# cloudsync: the project ships with make install. This file has no publish
+# job, no image, and no Node, Deps, Gradle, Docs, Release, Image, or JAR
+# block.
 
 name: CI
 
@@ -94,7 +125,7 @@ jobs:
 
   build:
     needs: setup
-    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["build","publish-github","report"]'), inputs.job)
+    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["build","publish-container","publish-github","report"]'), inputs.job)
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -113,7 +144,7 @@ jobs:
 
   test:
     needs: setup
-    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["test","publish-github","report"]'), inputs.job)
+    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["test","publish-container","publish-github","report"]'), inputs.job)
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
