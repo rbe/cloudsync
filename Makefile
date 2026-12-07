@@ -59,7 +59,6 @@ TEST_CHANGED_CMD = chosen=$$($(PYTHON) .claude/skills/r-project-report/scripts/c
 # The pipeline jobs of .github/workflows/ci.yml. cloudsync ships with
 # make install, so there is no publish job and no docs job.
 SDLC_JOBS = setup build test
-SDLC_CI = setup build editorconfig format lint test integration coverage report
 
 include .claude/skills/r-github-pipeline/sdlc.mk
 include .claude/skills/r-shell/shell.mk
