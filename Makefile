@@ -51,10 +51,7 @@ COVERAGE_CMD = set -eu; \
 	done; \
 	$(PYTHON) .claude/skills/r-project-report/scripts/shell_cover_map.py; \
 	REPORT=build/coverage/coverage.xml $(DIFF_COVER)
-TEST_CHANGED_CMD = chosen=$$($(PYTHON) .claude/skills/r-project-report/scripts/changed_tests.py --print) || exit 1; \
-	chosen=$$(printf '%s' "$$chosen" | tr '\n' ' '); \
-	if [ -z "$$chosen" ]; then printf '%s\n' "test-changed: no test covers the changed files. make test runs the full suite."; \
-	else printf 'test-changed: %s\n' "$$chosen"; $(BATS) $$chosen; fi
+TEST_CHANGED_RUNNER = $(BATS)
 
 # The pipeline jobs of .github/workflows/ci.yml. cloudsync ships with
 # make install, so there is no publish job and no docs job.
