@@ -65,3 +65,13 @@ canonical_path() {
 rclone_writes() {
   grep -E '^(copy|sync|bisync|purge|rmdirs) ' "$CALLS" | grep -v -- '--dry-run' || true
 }
+
+# A stand-in for a tool of the Mac, such as brctl, osascript, or launchctl. It
+# records its name and arguments in $TOOLS_LOG, and exits with status $2.
+# The folder $1 comes first on PATH.
+fake_tool() {
+  local name="$1" dir="$2" status="${3:-0}"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >>"%s"\nexit %s\n' "$name" "$TOOLS_LOG" "$status" >"$dir/$name"
+  chmod 755 "$dir/$name"
+}

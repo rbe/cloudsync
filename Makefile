@@ -22,18 +22,17 @@
 # variable before the include of shell.mk.
 
 # The scripts of the project, relative to the root. Name each one, with
-# or without an extension. A helper script that a test loads goes here too.
-SHELL_FILES = cloudsync
+# or without an extension. launcher.sh is the template of the launcher that
+# make install writes. A helper script that a test loads goes here too.
+SHELL_FILES = cloudsync launcher.sh
 # The folder of the bats tests. shfmt formats the files there as well.
 SHELL_TESTS = tests
-# `make install` copies these files to $(PREFIX)/bin. A project that
-# installs nothing leaves the install targets out of this file.
-INSTALL_FILES = $(SHELL_FILES)
-PREFIX ?= $(HOME)/.local
 
 SETUP_CMD = true
-# A shell script has nothing to compile. The build checks the syntax.
-BUILD_CMD = $(SHELL_BASH) -c 'for file in "$$@"; do bash -n "$$file" || exit 1; done' bash $(SHELL_FILES)
+# A shell script has nothing to compile. The build checks the syntax, writes
+# the tested script and its examples to build/dist, and builds the image from
+# them (image-ci). The Containerfile compiles nothing.
+BUILD_CMD = $(SHELL_BASH) -c 'set -eu; bash -n cloudsync; sh -n launcher.sh; rm -rf build/dist; mkdir -p build/dist; cp cloudsync build/dist/cloudsync; cp -R examples build/dist/examples' && $(MAKE) --no-print-directory image-ci
 TEST_CMD = $(BATS) -r $(SHELL_TESTS)
 INTEGRATION_CMD = true
 FORMAT_CMD = $(SHFMT) -d $(SHELL_FILES) $(SHELL_TESTS)
@@ -53,29 +52,23 @@ COVERAGE_CMD = set -eu; \
 	REPORT=build/coverage/coverage.xml $(DIFF_COVER)
 TEST_CHANGED_RUNNER = $(BATS)
 
-# The pipeline jobs of .github/workflows/ci.yml. cloudsync ships with
-# make install, so there is no publish job and no docs job.
-SDLC_JOBS = setup build test
+# The image of cloudsync: rclone, bash, and the tested script. make install
+# writes the launcher from launcher.sh, and the launcher runs the image. The
+# launcher passes the mounts itself, so LAUNCH_ARGS and LAUNCH_PREPARE stay
+# empty. HOST_PORT is empty because the image opens no port.
+PUBLISH_IMAGE = 1
+SDLC_JOBS = setup build test publish-container
+SMOKE_ARGS = help
+INSTALL_LAUNCHER = 1
+LAUNCHER_TEMPLATE = launcher.sh
+HOST_PORT =
+CONTAINERFILE = build/image-context/Containerfile
+IMAGE_CONTEXT = build/image-context
+IMAGE_PREPARE = rm -rf build/image-context; \
+	mkdir -p build/image-context; \
+	cp Containerfile build/image-context/; \
+	cp -R build/dist build/image-context/dist
+PUBLISH_PREPARE = $(THIS_MAKE) --no-print-directory image
 
 include .claude/skills/r-github-pipeline/sdlc.mk
 include .claude/skills/r-shell/shell.mk
-
-# Project targets.
-
-.PHONY: install uninstall
-
-install: ## Copy the scripts to PREFIX/bin. PREFIX defaults to ~/.local
-	@set -eu; \
-	mkdir -p "$(PREFIX)/bin"; \
-	for file in $(INSTALL_FILES); do \
-	  cp "$$file" "$(PREFIX)/bin/$$(basename "$$file")"; \
-	  chmod 755 "$(PREFIX)/bin/$$(basename "$$file")"; \
-	  printf '%s\n' "install: $(PREFIX)/bin/$$(basename "$$file")"; \
-	done
-
-uninstall: ## Remove the scripts that install copied from PREFIX/bin
-	@set -eu; \
-	for file in $(INSTALL_FILES); do \
-	  rm -f "$(PREFIX)/bin/$$(basename "$$file")"; \
-	  printf '%s\n' "uninstall: $(PREFIX)/bin/$$(basename "$$file")"; \
-	done

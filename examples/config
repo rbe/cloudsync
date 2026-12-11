@@ -2,8 +2,9 @@
 # Uncomment and edit any line to override the built-in default.
 # This file is optional; deleting it restores defaults.
 
-# rclone is the copy at ~/.local/bin/rclone (cloudsync setup). Grant Full Disk Access
-# to that file, not a Homebrew rclone. Refresh with: cloudsync setup --upgrade
+# In the image, rclone is part of the image. Grant Full Disk Access to the process
+# that runs the Podman machine. A native script on a Mac uses ~/.local/bin/rclone
+# (cloudsync setup) and needs Full Disk Access for that file.
 
 # --- rclone tuning -----------------------------------------------------------
 #TRANSFERS=6                 # parallel file transfers

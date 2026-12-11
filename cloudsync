@@ -36,6 +36,14 @@ LOG_DIR="${CLOUDSYNC_LOG_DIR:-$HOME/Library/Logs/cloudsync}"
 STATE_DIR="${CLOUDSYNC_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cloudsync}"
 LOCK_DIR="$STATE_DIR/locks"
 
+# In the container image (CLOUDSYNC_CONTAINER=1) the script runs no macOS tool:
+# the launcher on the Mac runs brctl, launchd, osascript, and the editor.
+IN_CONTAINER=0
+[ "${CLOUDSYNC_CONTAINER:-}" = 1 ] && IN_CONTAINER=1
+# Where the seed files of setup live: examples/ beside the script, or the
+# folder that the image names.
+EXAMPLES_DIR="${CLOUDSYNC_EXAMPLES_DIR:-$PROJECT_DIR/examples}"
+
 # iCloud lives under "Mobile Documents". com~apple~CloudDocs is just the loose
 # "iCloud Drive" files; each app keeps its own sibling container next to it.
 # 'iCloudDocs' -> only the Drive files (com~apple~CloudDocs)
@@ -217,7 +225,7 @@ _install_rclone() {
 
 _seed_config() {
   mkdir -p "$CONFIG_DIR" || return 1
-  if ! _seed_file "$JOBS_FILE" "$PROJECT_DIR/examples/jobs.tsv"; then
+  if ! _seed_file "$JOBS_FILE" "$EXAMPLES_DIR/jobs.tsv"; then
     {
       printf '%s\n' "# cloudsync job map — TAB-separated columns:"
       printf '%s\n' "#   name  mode  source  dest  [extra rclone flags]"
@@ -230,20 +238,32 @@ _seed_config() {
     } >"$JOBS_FILE" || return 1
     ok "seeded  $JOBS_FILE"
   fi
-  if ! _seed_file "$CONFIG_DIR/icloud.filter" "$PROJECT_DIR/examples/icloud.filter"; then
+  if ! _seed_file "$CONFIG_DIR/icloud.filter" "$EXAMPLES_DIR/icloud.filter"; then
     printf '%s\n' \
       '+ /com~apple~CloudDocs/**' \
       '+ /*/Documents/**' \
       '- **' >"$CONFIG_DIR/icloud.filter" || return 1
     ok "seeded  $CONFIG_DIR/icloud.filter"
   fi
-  if ! _seed_file "$CONFIG_FILE" "$PROJECT_DIR/examples/config"; then
+  if ! _seed_file "$CONFIG_FILE" "$EXAMPLES_DIR/config"; then
     printf '%s\n' \
       '# Optional cloudsync overrides (sourced as bash). Uncomment to change defaults.' \
       '#MAX_DELETE=50' \
       '#NOTIFY=auto' >"$CONFIG_FILE" || return 1
     ok "seeded  $CONFIG_FILE"
   fi
+}
+
+# Setup in the container: the image holds rclone and the script, so setup
+# only seeds the config folder, which the launcher mounts from the Mac.
+_setup_in_container() {
+  _seed_config || return 1
+  echo
+  ok "Setup complete (the image holds rclone). Next:"
+  info "  1. cloudsync rclone config"
+  info "     (add NextCloud/Filen/OneDrive remotes; skip if you only use iCloud)"
+  info "  2. Grant Full Disk Access to the process that runs the Podman machine."
+  info "  3. cloudsync edit            # then:  cloudsync dry <job|all>"
 }
 
 # First-run bootstrap: copy this script, fetch rclone, seed config. No Homebrew.
@@ -264,6 +284,10 @@ cmd_setup() {
     esac
     shift
   done
+  if [ "$IN_CONTAINER" = 1 ]; then
+    _setup_in_container
+    return $?
+  fi
   [ "$(uname -s)" = Darwin ] || {
     err "cloudsync setup is for macOS"
     return 1
@@ -323,6 +347,7 @@ record_status() {
 # 'auto' notifies only for non-interactive runs (launchd), where you'd miss the output.
 notify() {
   [ "$NOTIFY" = never ] && return 0
+  [ "$IN_CONTAINER" = 1 ] && return 0
   [ "$NOTIFY" = always ] || [ ! -t 1 ] || return 0
   local title="$1" msg="$2"
   title="${title//\"/}"
@@ -375,17 +400,50 @@ backup_dir_for() {
   printf '%s/%s/%s' "$(backup_base_for_dest "$2")" "$1" "$(TS)"
 }
 
-# brctl-download any local iCloud paths so rclone sees real bytes, not stubs
-prefetch_icloud() {
+# Print the local iCloud paths among the arguments, one on each line.
+icloud_paths_of() {
   local p
   for p in "$@"; do
     case "$p" in
-    "$ICLOUD_MOBILE"*)
-      info "  prefetch: materializing dataless files under $p"
-      brctl download "$p" 2>/dev/null || true
-      ;;
+    "$ICLOUD_MOBILE"*) printf '%s\n' "$p" ;;
     esac
   done
+}
+
+# brctl-download any local iCloud paths so rclone sees real bytes, not stubs.
+# In the container the launcher does this on the Mac, before the run.
+prefetch_icloud() {
+  local p
+  [ "$IN_CONTAINER" = 1 ] && return 0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    info "  prefetch: materializing dataless files under $p"
+    brctl download "$p" 2>/dev/null || true
+  done < <(icloud_paths_of "$@")
+}
+
+# Print the iCloud paths that the jobs would prefetch, one on each line. It
+# changes nothing. The launcher runs brctl on each path. $1 = job or all.
+cmd_prefetch_paths() {
+  local target="${1:-}" n rc=0
+  [ -n "$target" ] || {
+    err "prefetch-paths <job|all>"
+    return 1
+  }
+  validate_jobs_file || return 1
+  if [ "$target" = all ]; then
+    for n in $(job_names); do _prefetch_paths_of_job "$n" || rc=1; done
+  else
+    _prefetch_paths_of_job "$target" || rc=1
+  fi
+  return $rc
+}
+
+_prefetch_paths_of_job() {
+  load_job "$1" || return 1
+  parse_extra "$J_EXTRA"
+  [ "$DO_PREFETCH" = 1 ] || return 0
+  icloud_paths_of "$(resolve_path "$J_SRC")" "$(resolve_path "$J_DST")"
 }
 
 # ---------------------------------------------------------------------------
@@ -508,7 +566,20 @@ EOF
   return $rc
 }
 
+# The launcher on the Mac runs the editor and the schedule: refuse in the container.
+refuse_in_container() {
+  [ "$IN_CONTAINER" = 1 ] || return 1
+  err "$1: runs on the Mac. The launcher does it, not the image."
+  return 0
+}
+
+cmd_validate() {
+  validate_jobs_file || return 1
+  ok "job map OK"
+}
+
 cmd_edit() {
+  refuse_in_container edit && return 1
   mkdir -p "$CONFIG_DIR" || return 1
   if [ ! -f "$JOBS_FILE" ]; then
     err "No job map yet: $JOBS_FILE"
@@ -516,8 +587,7 @@ cmd_edit() {
     return 1
   fi
   "${EDITOR:-vi}" "$JOBS_FILE" || return 1
-  if validate_jobs_file; then
-    ok "job map OK"
+  if cmd_validate; then
     return 0
   fi
   err "job map has errors — fix with: cloudsync edit"
@@ -819,6 +889,7 @@ cmd_menu() {
 plist_path() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$LAUNCHD_LABEL"; }
 
 cmd_schedule() {
+  refuse_in_container schedule && return 1
   local sub="${1:-status}" arg="${2:-manual}" time="${3:-03:00}"
   local plist
   plist="$(plist_path)"
@@ -1014,14 +1085,18 @@ _doctor_jobs() {
 cmd_doctor() {
   local rc=0
   info "cloudsync doctor"
-  printf '  cloudsync : %s\n' "$(command -v cloudsync || echo "NOT ON PATH (cloudsync setup → $USER_BIN)")"
-  printf '  script    : %s\n' "$PROJECT_DIR/cloudsync"
-  printf '  launchd   : %s\n' "$(program_path)"
-  local inst="${CLOUDSYNC_BIN:-$USER_BIN/cloudsync}"
-  if [ -L "$inst" ]; then
-    err "              symlink into the git clone — launchd breaks if the clone moves. Run: cloudsync setup"
-  elif [ -f "$inst" ]; then
-    ok "              installed copy (clone is not load-bearing)"
+  if [ "$IN_CONTAINER" = 1 ]; then
+    printf '  image     : cloudsync and rclone run in the container image\n'
+  else
+    printf '  cloudsync : %s\n' "$(command -v cloudsync || echo "NOT ON PATH (cloudsync setup → $USER_BIN)")"
+    printf '  script    : %s\n' "$PROJECT_DIR/cloudsync"
+    printf '  launchd   : %s\n' "$(program_path)"
+    local inst="${CLOUDSYNC_BIN:-$USER_BIN/cloudsync}"
+    if [ -L "$inst" ]; then
+      err "              symlink into the git clone — launchd breaks if the clone moves. Run: cloudsync setup"
+    elif [ -f "$inst" ]; then
+      ok "              installed copy (clone is not load-bearing)"
+    fi
   fi
   printf '  bash      : %s (%s)\n' "${BASH:-/bin/bash}" "${BASH_VERSION:-unknown}"
   printf '  rclone    : %s\n' "$(command -v rclone || echo "MISSING (cloudsync setup)")"
@@ -1037,7 +1112,9 @@ cmd_doctor() {
     err "rclone is required. Run: cloudsync setup"
     return 1
   fi
-  if [ "$rclone_bin" = "$USER_BIN/rclone" ]; then
+  if [ "$IN_CONTAINER" = 1 ]; then
+    ok "              rclone of the image ($(_rclone_ver "$rclone_bin" || printf 'unreadable'))"
+  elif [ "$rclone_bin" = "$USER_BIN/rclone" ]; then
     ok "              FDA-stable copy ($(_rclone_ver "$rclone_bin" || printf 'unreadable'))"
   else
     err "              not $USER_BIN/rclone — Homebrew/other copies lose Full Disk Access on upgrade."
@@ -1273,7 +1350,16 @@ backups_enumerate() {
 }
 
 # Snapshot dir name (20260619-163900) -> epoch seconds, or empty if unparseable.
-backup_ts_epoch() { date -j -f '%Y%m%d-%H%M%S' "$1" +%s 2>/dev/null; }
+# BSD date (macOS) parses the format. Busybox and GNU date (the image) take a
+# date and time text.
+backup_ts_epoch() {
+  date -j -f '%Y%m%d-%H%M%S' "$1" +%s 2>/dev/null && return 0
+  case "$1" in
+  [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9])
+    date -d "${1:0:4}-${1:4:2}-${1:6:2} ${1:9:2}:${1:11:2}:${1:13:2}" +%s 2>/dev/null
+    ;;
+  esac
+}
 
 backups_list() {
   need_rclone || return 1
@@ -1368,6 +1454,7 @@ cloudsync — rclone sync orchestrator (iCloud / NextCloud / Filen / OneDrive)
 USAGE
   cloudsync setup [--upgrade]           copy this script + rclone into ~/.local/bin
                                         --upgrade re-fetches ~/.local/bin/rclone
+                                        (in the container image: seed the config folder only)
   cloudsync                             menu (fzf) or a job list if fzf is missing
 
  Sync:
@@ -1386,6 +1473,8 @@ USAGE
 
  Maintain:
   cloudsync edit                        edit the job map (\$EDITOR), then validate TSV
+  cloudsync validate                    check the job map (TSV, modes, placeholder remotes)
+  cloudsync prefetch-paths <job|all>    print the iCloud paths that @prefetch would materialize
   cloudsync clean  [logs] [--days N] [--dry-run]              prune logs / cap launchd logs / stale locks
   cloudsync clean  backups [--days N | --keep K] [--dry-run]  purge old destination backups
   cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]   set up the launchd agent
@@ -1459,6 +1548,8 @@ main() {
   verify) cmd_verify "$@" ;;
   status) cmd_status ;;
   edit) cmd_edit ;;
+  validate) cmd_validate ;;
+  prefetch-paths) cmd_prefetch_paths "$@" ;;
   logs) cmd_logs ;;
   doctor) cmd_doctor ;;
   clean) cmd_clean "$@" ;;

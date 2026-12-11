@@ -19,7 +19,7 @@ setup() {
 @test "help lists every command and exits 0" {
   run_cloudsync help
   [ "$status" -eq 0 ]
-  for word in setup dry run resync status verify list logs doctor edit clean schedule; do
+  for word in setup dry run resync status verify list logs doctor edit validate prefetch-paths clean schedule; do
     [[ "$output" == *"cloudsync $word"* ]]
   done
 }

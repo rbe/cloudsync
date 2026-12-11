@@ -15,10 +15,12 @@
 # the same way, in any language: setup builds it and saves its tar, and
 # build and test load that tar. Those steps are plain steps, outside the
 # optional blocks.
-# A Gradle project that publishes a GitHub release with the
-# JAR keeps the Release blocks, and the JAR blocks if the image is built
-# from the tested JAR. With the JAR blocks deleted, build hands the image
-# tar to publish-container.
+# The image holds the tested build output, not a second build of the
+# source. A project whose make build writes that output to build/dist, such
+# as a JAR or a binary for each platform, keeps the JAR blocks: build
+# uploads build/dist, and publish-container builds the image from it. With
+# the JAR blocks deleted, build hands the image tar to publish-container.
+# There is no release job: delivery is the container image.
 # A repository that renders docs keeps the Docs blocks: the docs job runs
 # `make docs` beside build and test and uploads build/docs. Without them
 # there is no docs job.
@@ -45,14 +47,12 @@
 # workflow calls make; it does not define the contract. Every step is
 # checkout, an artifact upload or download, a Gradle cache restore or
 # save, or make. The language runs
-# inside the targets, in Podman. Replace OWNER and NAME.
-# The name publish-github stays in the contains() lists of build and
-# test. Without the Release blocks no job has that name, so the name
-# never matches.
+# inside the targets, in Podman.
 
-# cloudsync: the project ships with make install. This file has no publish
-# job, no image, and no Node, Deps, Gradle, Docs, Release, Image, or JAR
-# block.
+# cloudsync: the project ships as a container image and the launcher of
+# make install. This file keeps the JAR blocks, which carry build/dist
+# (the script and the examples) from build to publish-container. It has no
+# Node, Deps, Gradle, Docs, Release, or Image block.
 
 name: CI
 
@@ -71,6 +71,7 @@ on:
           - setup
           - build
           - test
+          - publish-container
           - report
           - skills-update
 
@@ -85,6 +86,7 @@ permissions:
   contents: read
 
 env:
+  IMAGE: ghcr.io/rbe/cloudsync
   SDLC_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   # The tar of the tool image. A project with tools/Containerfile gets the
   # image from the Actions cache: tool-image.mk loads this file when it
@@ -115,13 +117,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_BEFORE: ${{ github.event.before }}
         run: make ci-scope
+      - name: Name the tool image
+        if: steps.scope.outputs.board-only != 'true' && hashFiles('tools/Containerfile') != ''
+        id: tool-image-sum
+        run: make tool-image-sum
       - name: Restore the tool image
         if: steps.scope.outputs.board-only != 'true' && hashFiles('tools/Containerfile') != ''
         id: tool-image
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.TOOL_IMAGE_TAR }}
-          key: tool-image-${{ runner.os }}-${{ hashFiles('tools/Containerfile', 'Makefile') }}
+          key: tool-image-${{ runner.os }}-${{ steps.tool-image-sum.outputs.sum }}
       # DEPS_TOKEN reads private git dependencies (r-project-setup). An
       # absent repository secret is empty and changes nothing.
       - if: steps.scope.outputs.board-only != 'true'
@@ -148,19 +154,32 @@ jobs:
 
   build:
     needs: setup
-    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["build","publish-container","publish-github","report"]'), inputs.job)
+    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["build","publish-container","report"]'), inputs.job)
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
+      - name: Name the tool image
+        if: hashFiles('tools/Containerfile') != ''
+        id: tool-image-sum
+        run: make tool-image-sum
       - name: Restore the tool image
         if: hashFiles('tools/Containerfile') != ''
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.TOOL_IMAGE_TAR }}
-          key: tool-image-${{ runner.os }}-${{ hashFiles('tools/Containerfile', 'Makefile') }}
+          key: tool-image-${{ runner.os }}-${{ steps.tool-image-sum.outputs.sum }}
       - run: make build
         env:
           DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
+      # JAR: keep when publish builds the image from the tested build
+      # output in build/dist. Delete it when the Image block stays.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jar
+          path: build/dist
+          if-no-files-found: error
+          retention-days: 1
+      # End of JAR.
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -173,18 +192,22 @@ jobs:
 
   test:
     needs: setup
-    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["test","publish-container","publish-github","report"]'), inputs.job)
+    if: (github.event_name == 'push' && needs.setup.outputs.board-only != 'true') || contains(fromJSON('["test","publish-container","report"]'), inputs.job)
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Name the tool image
+        if: hashFiles('tools/Containerfile') != ''
+        id: tool-image-sum
+        run: make tool-image-sum
       - name: Restore the tool image
         if: hashFiles('tools/Containerfile') != ''
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.TOOL_IMAGE_TAR }}
-          key: tool-image-${{ runner.os }}-${{ hashFiles('tools/Containerfile', 'Makefile') }}
+          key: tool-image-${{ runner.os }}-${{ steps.tool-image-sum.outputs.sum }}
       - run: make editorconfig
       - run: make format
       - run: make lint
@@ -208,6 +231,49 @@ jobs:
             !.claude/**
           if-no-files-found: ignore
           retention-days: 1
+
+
+  publish-container:
+    needs: [build, test]
+    if: >-
+      (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.AUTO_PUBLISH == 'true') ||
+      inputs.job == 'publish-container'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      # JAR: keep with the JAR block of the build job.
+      - uses: actions/download-artifact@v8
+        with:
+          name: jar
+          path: build/dist
+      # End of JAR.
+      - run: make login
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+      - run: make publish-container
+        env:
+          DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+      - run: make cleanup-container-versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: report-publish-container
+          path: |
+            build/logs
+            build/summaries
+          if-no-files-found: ignore
+          retention-days: 1
+
 
   # The nightly update of the skills. It needs no other job, and report
   # does not wait for it. make skills-update-ci reads the pull requests
@@ -237,6 +303,7 @@ jobs:
       - setup
       - build
       - test
+      - publish-container
     if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.job != 'skills-update' }}
     runs-on: ubuntu-26.04
     steps:
@@ -252,6 +319,7 @@ jobs:
           JOB_RESULT_SETUP: ${{ needs.setup.result }}
           JOB_RESULT_BUILD: ${{ needs.build.result }}
           JOB_RESULT_TEST: ${{ needs.test.result }}
+          JOB_RESULT_PUBLISH_CONTAINER: ${{ needs.publish-container.result }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

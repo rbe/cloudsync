@@ -17,6 +17,8 @@
 #                 Only publish-container uses it: the local build never
 #                 carries this name
 #   LOCAL_IMAGE   the local tag of image. Default localhost/NAME:local.
+#                 Every image tag uses IMAGE_NAME of tools.mk, NAME in
+#                 lower case, because Podman refuses upper case there.
 #                 smoke, save, run, and the install launcher use it
 #   LOCAL_VERSION the second local tag, localhost/NAME:LOCAL_VERSION.
 #                 Default: git describe of the newest v tag without the v,
@@ -54,6 +56,9 @@
 #   LAUNCH_ARGS   extra podman run arguments written into the launcher,
 #                 such as -v "$${XDG_DATA_HOME:-$$HOME/.local/share}/NAME:/data:Z".
 #                 The launcher expands shell text in them when it runs
+#   LAUNCH_PREPARE  one line of shell that the launcher runs before
+#                 podman, such as $$(GH_TOKEN_LAUNCH) of sdlc.mk, which
+#                 exports GH_TOKEN from the keyring of the host. Default empty
 #   PORT          the port inside the container. Default 443
 #   HOST_PORT     the port of the host that run binds. Default 8443.
 #                 It must be above 1024, so no root privileges are
@@ -110,10 +115,14 @@
 ifndef CONTAINER_MK
 CONTAINER_MK := 1
 
+# The directory of this file, read now: a later include changes
+# MAKEFILE_LIST, so a recipe cannot find it.
+CONTAINER_MK_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+
 # NAME comes from tools.mk, which project.mk includes before this file.
 OWNER ?= $(shell git remote get-url origin 2>/dev/null | sed -n 's|.*github\.com[:/]\([^/]*\)/.*|\1|p' | tr 'A-Z' 'a-z')
-IMAGE ?= ghcr.io/$(OWNER)/$(NAME)
-LOCAL_IMAGE ?= localhost/$(NAME):local
+IMAGE ?= ghcr.io/$(call LOWER,$(OWNER))/$(IMAGE_NAME)
+LOCAL_IMAGE ?= localhost/$(IMAGE_NAME):local
 # The version of the local build: the newest v tag, without the v, else the
 # short commit, with -dirty for a changed tree. 0.0.0-local without Git.
 LOCAL_VERSION ?= $(or $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null | sed 's/^v//'),0.0.0-local)
@@ -192,7 +201,7 @@ image: ## Build the image
 		--label org.opencontainers.image.source="https://github.com/$(PACKAGE)" \
 		--label org.opencontainers.image.revision="$(or $(GITHUB_SHA),local)" \
 		--label org.opencontainers.image.version="$(or $(GITHUB_RUN_NUMBER),local)" \
-		-t "$(LOCAL_IMAGE)" -t "localhost/$(NAME):$(LOCAL_VERSION)" "$(IMAGE_CONTEXT)"
+		-t "$(LOCAL_IMAGE)" -t "localhost/$(IMAGE_NAME):$(LOCAL_VERSION)" "$(IMAGE_CONTEXT)"
 
 image-ci: ## Build the image, run the smoke check, save the image tar
 	@set -eu; \
@@ -244,7 +253,7 @@ _publish-container:
 	if [ -n "$$platforms" ]; then \
 	  case "$$platforms" in *,*) $(THIS_MAKE) --no-print-directory multiarch-host ;; esac; \
 	  $(IMAGE_PREPARE); \
-	  manifest="localhost/$(NAME):publish"; \
+	  manifest="localhost/$(IMAGE_NAME):publish"; \
 	  podman manifest rm "$$manifest" >/dev/null 2>&1 || true; \
 	  podman rmi "$$manifest" >/dev/null 2>&1 || true; \
 	  podman build $(PODMAN_NET_ARGS) --platform "$$platforms" --manifest "$$manifest" -f "$(CONTAINERFILE)" $(IMAGE_BUILD_ARGS) $(DEPS_TOKEN_BUILD_ARGS) \
@@ -305,9 +314,11 @@ endif
 ifeq ($(INSTALL_LAUNCHER),1)
 
 PREFIX ?= $(HOME)/.local
+DESTDIR ?=
 LAUNCH_ARGS ?=
-export LAUNCH_ARGS
-LAUNCHER_TEMPLATE ?= $(dir $(lastword $(MAKEFILE_LIST)))templates/launcher.sh
+LAUNCH_PREPARE ?=
+export LAUNCH_ARGS LAUNCH_PREPARE
+LAUNCHER_TEMPLATE ?= $(CONTAINER_MK_DIR)templates/launcher.sh
 LAUNCHER_FILE = $(DESTDIR)$(PREFIX)/bin/$(NAME)
 LAUNCHER_IMAGE_VAR = $(shell printf '%s' '$(NAME)' | tr 'a-z-' 'A-Z_')_IMAGE
 
@@ -316,12 +327,14 @@ LAUNCHER_IMAGE_VAR = $(shell printf '%s' '$(NAME)' | tr 'a-z-' 'A-Z_')_IMAGE
 # help-group: Delivery
 install: ## Write the launcher PREFIX/bin/NAME that runs the image
 	@set -eu; \
+	if [ ! -f "$(LAUNCHER_TEMPLATE)" ]; then printf '%s\n' "install: the template $(LAUNCHER_TEMPLATE) is missing." >&2; exit 1; fi; \
 	mkdir -p "$(dir $(LAUNCHER_FILE))"; \
 	sed -e 's|@NAME@|$(NAME)|g' -e 's|@LOCAL_IMAGE@|$(LOCAL_IMAGE)|g' \
 	  -e 's|@IMAGE@|$(IMAGE)|g' -e 's|@IMAGE_VAR@|$(LAUNCHER_IMAGE_VAR)|g' \
 	  -e 's|@PORT@|$(PORT)|g' -e 's|@HOST_PORT@|$(HOST_PORT)|g' \
 	  "$(LAUNCHER_TEMPLATE)" \
-	  | awk '{ i = index($$0, "@LAUNCH_ARGS@"); if (i) $$0 = substr($$0, 1, i - 1) ENVIRON["LAUNCH_ARGS"] substr($$0, i + 13); print }' \
+	  | awk '{ i = index($$0, "@LAUNCH_ARGS@"); if (i) $$0 = substr($$0, 1, i - 1) ENVIRON["LAUNCH_ARGS"] substr($$0, i + 13); \
+	    i = index($$0, "@LAUNCH_PREPARE@"); if (i) $$0 = substr($$0, 1, i - 1) ENVIRON["LAUNCH_PREPARE"] substr($$0, i + 16); print }' \
 	  > "$(LAUNCHER_FILE).tmp"; \
 	chmod 755 "$(LAUNCHER_FILE).tmp"; \
 	mv "$(LAUNCHER_FILE).tmp" "$(LAUNCHER_FILE)"; \

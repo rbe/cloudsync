@@ -1,0 +1,235 @@
+# id: ADR-0007
+
+load helpers
+
+# The launcher is launcher.sh with the placeholders that make install fills in.
+# Every tool of the Mac and Podman itself are fakes that record their calls in
+# $TOOLS_LOG, so no test starts a container, calls launchd, or touches iCloud.
+
+setup() {
+  export HOME="$BATS_TEST_TMPDIR/home"
+  export CLOUDSYNC_CONFIG_DIR="$BATS_TEST_TMPDIR/config"
+  export CLOUDSYNC_STATE_DIR="$BATS_TEST_TMPDIR/state"
+  export CLOUDSYNC_LOG_DIR="$BATS_TEST_TMPDIR/logs"
+  unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME CLOUDSYNC_IMAGE EDITOR TZ
+  TOOLS_LOG="$BATS_TEST_TMPDIR/tools.log"
+  : >"$TOOLS_LOG"
+  FAKES="$BATS_TEST_TMPDIR/fakes"
+  mkdir -p "$HOME" "$FAKES" "$BATS_TEST_TMPDIR/bin"
+  write_fake_podman
+  fake_tool launchctl "$FAKES"
+  LAUNCHER="$BATS_TEST_TMPDIR/bin/cloudsync"
+  sed -e 's|@NAME@|cloudsync|g' -e 's|@LOCAL_IMAGE@|localhost/cloudsync:local|g' \
+    -e 's|@IMAGE@|ghcr.io/rbe/cloudsync|g' -e 's|@IMAGE_VAR@|CLOUDSYNC_IMAGE|g' \
+    -e 's|@LAUNCH_ARGS@||' -e 's|@LAUNCH_PREPARE@||' \
+    "$BATS_TEST_DIRNAME/../launcher.sh" >"$LAUNCHER"
+  chmod 755 "$LAUNCHER"
+  ICLOUD="$HOME/Library/Mobile Documents"
+  mkdir -p "$ICLOUD"
+}
+
+# podman: `image exists` succeeds. `run ... prefetch-paths` prints the file
+# prefetch-answer. Any other `run` exits with the number in the file podman-exit.
+write_fake_podman() {
+  cat >"$FAKES/podman" <<FAKE
+#!/bin/sh
+if [ "\$1 \$2" = "image exists" ]; then exit 0; fi
+printf '%s\n' "podman \$*" >>"$TOOLS_LOG"
+case " \$* " in
+*" prefetch-paths "*) cat "$BATS_TEST_TMPDIR/prefetch-answer" 2>/dev/null; exit 0 ;;
+esac
+if [ -f "$BATS_TEST_TMPDIR/podman-exit" ]; then exit "\$(cat "$BATS_TEST_TMPDIR/podman-exit")"; fi
+FAKE
+  chmod 755 "$FAKES/podman"
+}
+
+run_launcher() {
+  PATH="$FAKES:$PATH" run "$LAUNCHER" "$@"
+}
+
+@test "the launcher mounts each host folder at its own path and sets HOME" {
+  run_launcher status
+  [ "$status" -eq 0 ]
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == "podman run --rm -i --pid=host "* ]]
+  [[ "$call" == *"-v $ICLOUD:$ICLOUD "* ]]
+  [[ "$call" == *"-v $CLOUDSYNC_CONFIG_DIR:$CLOUDSYNC_CONFIG_DIR "* ]]
+  [[ "$call" == *"-v $CLOUDSYNC_STATE_DIR:$CLOUDSYNC_STATE_DIR "* ]]
+  [[ "$call" == *"-v $CLOUDSYNC_LOG_DIR:$CLOUDSYNC_LOG_DIR "* ]]
+  [[ "$call" == *"-v $HOME/.config/rclone:$HOME/.config/rclone "* ]]
+  [[ "$call" == *"-v $HOME/.cache/rclone:$HOME/.cache/rclone "* ]]
+  [[ "$call" == *"-e HOME=$HOME "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_CONTAINER=1 "* ]]
+  [[ "$call" == *" localhost/cloudsync:local status" ]]
+}
+
+@test "the launcher creates the missing folders" {
+  run_launcher status
+  [ -d "$CLOUDSYNC_CONFIG_DIR" ]
+  [ -d "$CLOUDSYNC_STATE_DIR" ]
+  [ -d "$CLOUDSYNC_LOG_DIR" ]
+  [ -d "$HOME/.config/rclone" ]
+  [ -d "$HOME/.cache/rclone" ]
+}
+
+@test "the launcher follows the XDG variables like the script" {
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg-config"
+  export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/xdg-cache"
+  unset CLOUDSYNC_CONFIG_DIR
+  run_launcher status
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"-v $XDG_CONFIG_HOME/cloudsync:$XDG_CONFIG_HOME/cloudsync "* ]]
+  [[ "$call" == *"-v $XDG_CONFIG_HOME/rclone:$XDG_CONFIG_HOME/rclone "* ]]
+  [[ "$call" == *"-v $XDG_CACHE_HOME/rclone:$XDG_CACHE_HOME/rclone "* ]]
+}
+
+@test "the launcher mounts the paths that the file mounts lists" {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR" "$BATS_TEST_TMPDIR/pictures" "$BATS_TEST_TMPDIR/photos with space"
+  printf '# more folders\n%s\n\n%s\n%s\n' "$BATS_TEST_TMPDIR/pictures" "$BATS_TEST_TMPDIR/photos with space" "$BATS_TEST_TMPDIR/missing" >"$CLOUDSYNC_CONFIG_DIR/mounts"
+  run_launcher status
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"-v $BATS_TEST_TMPDIR/pictures:$BATS_TEST_TMPDIR/pictures "* ]]
+  [[ "$call" == *"-v $BATS_TEST_TMPDIR/photos with space:$BATS_TEST_TMPDIR/photos with space "* ]]
+  [[ "$call" != *"missing"* ]]
+}
+
+@test "the variable CLOUDSYNC_IMAGE names the image" {
+  CLOUDSYNC_IMAGE=example.test/cloudsync:1 run_launcher status
+  [[ "$(cat "$TOOLS_LOG")" == *" example.test/cloudsync:1 status" ]]
+}
+
+@test "the container exit status is the launcher exit status" {
+  printf '3\n' >"$BATS_TEST_TMPDIR/podman-exit"
+  run_launcher status
+  [ "$status" -eq 3 ]
+}
+
+@test "run asks the image for the paths, runs brctl on each, then runs the job" {
+  fake_tool brctl "$FAKES"
+  printf '%s\n%s\n' "$ICLOUD" "$ICLOUD/com~apple~CloudDocs/Docs" >"$BATS_TEST_TMPDIR/prefetch-answer"
+  run_launcher run photos --force
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$TOOLS_LOG" | tr -d ' ')" -eq 4 ]
+  [[ "$(sed -n 1p "$TOOLS_LOG")" == *" localhost/cloudsync:local prefetch-paths photos" ]]
+  [ "$(sed -n 2p "$TOOLS_LOG")" = "brctl download $ICLOUD" ]
+  [ "$(sed -n 3p "$TOOLS_LOG")" = "brctl download $ICLOUD/com~apple~CloudDocs/Docs" ]
+  [[ "$(sed -n 4p "$TOOLS_LOG")" == *" localhost/cloudsync:local run photos --force" ]]
+}
+
+@test "dry and resync prefetch too" {
+  fake_tool brctl "$FAKES"
+  printf '%s\n' "$ICLOUD" >"$BATS_TEST_TMPDIR/prefetch-answer"
+  run_launcher dry all
+  run_launcher resync photos
+  [ "$(grep -c '^brctl download' "$TOOLS_LOG")" -eq 2 ]
+  [[ "$(grep -c 'prefetch-paths' "$TOOLS_LOG")" -eq 2 ]]
+}
+
+@test "a command that is not run, dry, or resync starts no brctl" {
+  fake_tool brctl "$FAKES"
+  run_launcher status
+  run_launcher doctor
+  [ "$(grep -c '^brctl' "$TOOLS_LOG")" -eq 0 ]
+  [ "$(grep -c 'prefetch-paths' "$TOOLS_LOG")" -eq 0 ]
+}
+
+@test "the launcher notifies after a failed run with no terminal" {
+  fake_tool osascript "$FAKES"
+  printf '1\n' >"$BATS_TEST_TMPDIR/podman-exit"
+  run_launcher run photos
+  [ "$status" -eq 1 ]
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 1"* ]]
+}
+
+@test "the launcher does not notify after a good run or when NOTIFY is never" {
+  fake_tool osascript "$FAKES"
+  run_launcher run photos
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'NOTIFY=never\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  printf '1\n' >"$BATS_TEST_TMPDIR/podman-exit"
+  run_launcher run photos
+  [ "$(grep -c '^osascript' "$TOOLS_LOG")" -eq 0 ]
+}
+
+@test "edit starts the editor on the host, then validates in the image" {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'photos\tcopy\t/src\t/dst\n' >"$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
+  fake_tool editor "$FAKES"
+  EDITOR=editor run_launcher edit
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p "$TOOLS_LOG")" = "editor $CLOUDSYNC_CONFIG_DIR/jobs.tsv" ]
+  [[ "$(sed -n 2p "$TOOLS_LOG")" == *" localhost/cloudsync:local validate" ]]
+}
+
+@test "edit exits 1 when the image finds an error in the job map" {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'photos\tcopy\t/src\t/dst\n' >"$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
+  fake_tool editor "$FAKES"
+  printf '1\n' >"$BATS_TEST_TMPDIR/podman-exit"
+  EDITOR=editor run_launcher edit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"job map has errors"* ]]
+}
+
+@test "edit without a job map exits 1 and starts nothing" {
+  fake_tool editor "$FAKES"
+  EDITOR=editor run_launcher edit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No job map yet"* ]]
+  [ ! -s "$TOOLS_LOG" ]
+}
+
+@test "schedule install writes the agent that calls the launcher with run all" {
+  run_launcher schedule install hourly
+  [ "$status" -eq 0 ]
+  plist="$HOME/Library/LaunchAgents/com.user.cloudsync.plist"
+  [ -f "$plist" ]
+  grep -q '<integer>3600</integer>' "$plist"
+  grep -q "<string>$LAUNCHER</string>" "$plist"
+  tr -d ' \n' <"$plist" | grep -q '<string>run</string><string>all</string>'
+  grep -q "$CLOUDSYNC_LOG_DIR/launchd.out.log" "$plist"
+  grep -q '^launchctl bootstrap gui/' "$TOOLS_LOG"
+  [ "$(grep -c '^podman' "$TOOLS_LOG")" -eq 0 ]
+}
+
+@test "schedule install daily writes the hour and the minute" {
+  run_launcher schedule install daily 04:05
+  [ "$status" -eq 0 ]
+  plist="$HOME/Library/LaunchAgents/com.user.cloudsync.plist"
+  grep -q '<key>Hour</key><integer>4</integer>' "$plist"
+  grep -q '<key>Minute</key><integer>5</integer>' "$plist"
+}
+
+@test "schedule uninstall and remove delete the agent file" {
+  run_launcher schedule install hourly
+  run_launcher schedule uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/Library/LaunchAgents/com.user.cloudsync.plist" ]
+  run_launcher schedule install hourly
+  run_launcher schedule remove
+  [ ! -e "$HOME/Library/LaunchAgents/com.user.cloudsync.plist" ]
+}
+
+@test "schedule kick and status call launchctl, and a bad cadence or subcommand exits 1" {
+  run_launcher schedule kick
+  [ "$status" -eq 0 ]
+  grep -q '^launchctl kickstart -k gui/' "$TOOLS_LOG"
+  run_launcher schedule status
+  [ "$status" -eq 0 ]
+  run_launcher schedule install fortnightly
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"bad cadence 'fortnightly'"* ]]
+  run_launcher schedule bogus
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"schedule: install"* ]]
+}
+
+@test "rclone runs rclone in the image with the same mounts" {
+  run_launcher rclone config show
+  [ "$status" -eq 0 ]
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"--entrypoint rclone "* ]]
+  [[ "$call" == *"-p 127.0.0.1:53682:53682 "* ]]
+  [[ "$call" == *"-v $HOME/.config/rclone:$HOME/.config/rclone "* ]]
+  [[ "$call" == *" localhost/cloudsync:local config show" ]]
+}
