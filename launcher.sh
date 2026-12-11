@@ -1,0 +1,259 @@
+#!/bin/sh
+# Launcher of @NAME@. make install of r-github-pipeline writes this file from
+# launcher.sh of the repository. It runs the image of the project with Podman.
+# The macOS steps run here, on the host: the editor, the launchd agent, brctl,
+# and the notification. Every other command runs in the image.
+#
+# The image is, in this order:
+#   1. the image that the variable @IMAGE_VAR@ names
+#   2. @LOCAL_IMAGE@, when make image built it on this machine
+#   3. @IMAGE@:latest
+#
+# Each host folder is mounted at the same path, and HOME is the host home, so
+# a path in the job map means the same inside and outside the image.
+set -eu
+
+name="@NAME@"
+label="com.user.cloudsync"
+rclone_auth_port=53682
+
+if ! command -v podman >/dev/null 2>&1; then
+  printf '%s\n' "$name: podman is not installed or not in PATH. Install Podman first." >&2
+  exit 127
+fi
+
+image="$(printenv @IMAGE_VAR@ || true)"
+if [ -z "$image" ]; then
+  if podman image exists "@LOCAL_IMAGE@"; then
+    image="@LOCAL_IMAGE@"
+  else
+    image="@IMAGE@:latest"
+  fi
+fi
+
+@LAUNCH_PREPARE@
+
+# The folders of the script, with the same variables and defaults as the script.
+config_dir="${CLOUDSYNC_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cloudsync}"
+state_dir="${CLOUDSYNC_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cloudsync}"
+log_dir="${CLOUDSYNC_LOG_DIR:-$HOME/Library/Logs/cloudsync}"
+rclone_config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/rclone"
+rclone_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/rclone"
+icloud_dir="$HOME/Library/Mobile Documents"
+jobs_file="$config_dir/jobs.tsv"
+
+mkdir -p "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
+
+# The log timestamps and the age of a backup follow the time zone of the Mac.
+if [ -z "${TZ:-}" ] && [ -L /etc/localtime ]; then
+  TZ="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
+fi
+[ -z "${TZ:-}" ] || export TZ
+
+tty=-i
+if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+
+# Run the image. $1 is the entrypoint ("" keeps the entrypoint of the image).
+# The other arguments go to the image. Podman options are put in front of the
+# image name, one after the other.
+run_container() {
+  entry="$1"
+  shift
+  set -- "$image" "$@"
+  [ -z "$entry" ] || set -- --entrypoint "$entry" "$@"
+  [ -z "${publish_auth_port:-}" ] || set -- -p "127.0.0.1:$rclone_auth_port:$rclone_auth_port" "$@"
+  if [ -f "$config_dir/mounts" ]; then
+    while IFS= read -r extra || [ -n "$extra" ]; do
+      case "$extra" in '' | '#'*) continue ;; esac
+      if [ -e "$extra" ]; then set -- -v "$extra:$extra" "$@"; fi
+    done <"$config_dir/mounts"
+  fi
+  if [ -d "$icloud_dir" ]; then set -- -v "$icloud_dir:$icloud_dir" "$@"; fi
+  set -- \
+    -v "$config_dir:$config_dir" -v "$state_dir:$state_dir" -v "$log_dir:$log_dir" \
+    -v "$rclone_config_dir:$rclone_config_dir" -v "$rclone_cache_dir:$rclone_cache_dir" "$@"
+  set -- \
+    -e "HOME=$HOME" -e "CLOUDSYNC_CONTAINER=1" \
+    -e "CLOUDSYNC_CONFIG_DIR=$config_dir" -e "CLOUDSYNC_STATE_DIR=$state_dir" -e "CLOUDSYNC_LOG_DIR=$log_dir" \
+    -e XDG_CONFIG_HOME -e XDG_STATE_HOME -e XDG_CACHE_HOME -e TZ "$@"
+  podman run --rm "$tty" --pid=host --security-opt label=disable @LAUNCH_ARGS@ "$@"
+}
+
+# The target of run, dry, and resync is the last argument that is not a flag.
+target_of() {
+  target=""
+  for arg in "$@"; do
+    case "$arg" in -*) ;; *) target="$arg" ;; esac
+  done
+  printf '%s' "$target"
+}
+
+# Ask the image which iCloud paths the job would prefetch, then run brctl on
+# each one. A failure here only skips the prefetch: the run reports the error.
+prefetch() {
+  target="$(target_of "$@")"
+  [ -n "$target" ] || return 0
+  command -v brctl >/dev/null 2>&1 || return 0
+  paths="$(run_container "" prefetch-paths "$target" 2>/dev/null </dev/null)" || return 0
+  printf '%s\n' "$paths" | while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    printf '%s\n' "  prefetch: materializing dataless files under $path" >&2
+    brctl download "$path" 2>/dev/null || true
+  done
+}
+
+# A macOS notification after a failed run. NOTIFY in the config file is
+# auto (only when no terminal shows the output), always, or never.
+notify_failure() {
+  command -v osascript >/dev/null 2>&1 || return 0
+  mode=auto
+  if [ -f "$config_dir/config" ]; then
+    value="$(sed -n "s/^NOTIFY=[\"']*\([a-z]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
+    [ -z "$value" ] || mode="$value"
+  fi
+  case "$mode" in
+  never) return 0 ;;
+  always) ;;
+  *) [ ! -t 1 ] || return 0 ;;
+  esac
+  osascript -e "display notification \"$1 failed with status $2. See: $name logs\" with title \"$name\"" >/dev/null 2>&1 || true
+}
+
+host_edit() {
+  if [ ! -f "$jobs_file" ]; then
+    printf '%s\n' "No job map yet: $jobs_file" "Run: $name setup" >&2
+    return 1
+  fi
+  "${EDITOR:-vi}" "$jobs_file" || return 1
+  if run_container "" validate; then
+    return 0
+  fi
+  printf '%s\n' "job map has errors — fix with: $name edit" >&2
+  return 1
+}
+
+# The path of this launcher, which the launchd agent calls.
+self_path() {
+  self="$0"
+  case "$self" in */*) ;; *) self="$(command -v "$self")" ;; esac
+  case "$self" in
+  /*) ;;
+  *) self="$(cd "$(dirname "$self")" && pwd)/$(basename "$self")" ;;
+  esac
+  printf '%s' "$self"
+}
+
+schedule_install() {
+  arg="${1:-manual}"
+  time="${2:-03:00}"
+  uid="$(id -u)"
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  case "$arg" in
+  manual | disabled | none)
+    trigger=""
+    desc="manual only — run with: launchctl kickstart gui/$uid/$label"
+    ;;
+  hourly)
+    trigger="  <key>StartInterval</key><integer>3600</integer>"
+    desc="every hour"
+    ;;
+  daily)
+    hour="${time%%:*}"
+    minute="${time##*:}"
+    hour="${hour#0}"
+    minute="${minute#0}"
+    trigger="  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>${hour:-0}</integer><key>Minute</key><integer>${minute:-0}</integer></dict>"
+    desc="daily at $time"
+    ;;
+  *[!0-9]*)
+    printf '%s\n' "schedule install: bad cadence '$arg' (manual | hourly | daily [HH:MM] | <seconds>)" >&2
+    return 1
+    ;;
+  *)
+    trigger="  <key>StartInterval</key><integer>$arg</integer>"
+    desc="every ${arg}s"
+    ;;
+  esac
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>            <string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(self_path)</string>
+    <string>run</string>
+    <string>all</string>
+  </array>
+$trigger
+  <key>RunAtLoad</key>        <false/>
+  <key>StandardOutPath</key>  <string>$log_dir/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>$log_dir/launchd.err.log</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$uid" "$plist" && printf '%s\n' "Installed ($label): '$name run all' — $desc" >&2
+  printf '%s\n' "plist: $plist" >&2
+}
+
+host_schedule() {
+  sub="${1:-status}"
+  [ $# -eq 0 ] || shift
+  uid="$(id -u)"
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  case "$sub" in
+  install) schedule_install "$@" ;;
+  kick | run | run-now)
+    launchctl kickstart -k "gui/$uid/$label" && printf '%s\n' "Kicked off a run via launchd. Watch: $name logs" >&2
+    ;;
+  uninstall | remove)
+    launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+    rm -f "$plist" && printf '%s\n' "Schedule removed." >&2
+    ;;
+  status)
+    if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+      printf '%s\n' "Schedule loaded ($label)" >&2
+      launchctl print "gui/$uid/$label" | grep -iE 'state|runs|interval|calendar' || true
+    else
+      printf '%s\n' "Not loaded. Install with: $name schedule install [manual|hourly|daily [HH:MM]|<seconds>]" >&2
+    fi
+    ;;
+  *)
+    printf '%s\n' "schedule: install [manual|hourly|daily [HH:MM]|<seconds>] | kick | uninstall | status" >&2
+    return 1
+    ;;
+  esac
+}
+
+command="${1:-}"
+case "$command" in
+edit)
+  host_edit
+  ;;
+schedule)
+  shift
+  host_schedule "$@"
+  ;;
+rclone)
+  shift
+  publish_auth_port=1
+  run_container rclone "$@"
+  ;;
+run | dry | resync)
+  shift
+  prefetch "$@"
+  status=0
+  run_container "" "$command" "$@" || status=$?
+  [ "$status" -eq 0 ] || notify_failure "$name $command" "$status"
+  exit "$status"
+  ;;
+*)
+  run_container "" "$@"
+  ;;
+esac

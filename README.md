@@ -2,9 +2,9 @@
 
 macOS orchestrator for [rclone](https://rclone.org) jobs between iCloud, NextCloud, Filen, and OneDrive.
 
-iCloud is read from local paths under `~/Library/Mobile Documents`, not rclone's `iclouddrive` backend. Stock `/bin/bash` 3.2 is enough — Homebrew is not required.
+iCloud is read from local paths under `~/Library/Mobile Documents`, not rclone's `iclouddrive` backend. cloudsync ships as a container image that holds rclone, bash, and the script. A small launcher on the Mac runs the image with Podman and does the steps that only macOS can do: the editor, the launchd schedule, and `brctl`.
 
-**TL;DR.** Write a tab-separated job map. Each row is one rclone job (copy, sync, or bisync). `cloudsync setup` copies this script and a stable rclone into `~/.local/bin`. Grant Full Disk Access to **that** rclone, then `cloudsync dry` / `run`. iCloud is a folder on disk; other clouds are rclone remotes.
+**TL;DR.** Write a tab-separated job map. Each row is one rclone job (copy, sync, or bisync). `make install` writes the launcher `~/.local/bin/cloudsync`. Grant Full Disk Access to the Podman machine, then `cloudsync dry` / `run`. iCloud is a folder on disk; other clouds are rclone remotes.
 
 ## How it works
 
@@ -19,27 +19,28 @@ That means: make NextCloud `Nx:Photos` match the Photos folder in iCloud Drive. 
 `cloudsync run photos` then:
 
 1. Resolves `iCloudDocs/…` to `~/Library/Mobile Documents/com~apple~CloudDocs/…`. `Nx:Photos` is whatever `rclone config` named `Nx`.
-2. `@prefetch` runs `brctl download` so dataless iCloud stubs become real bytes rclone can read.
+2. `@prefetch`: the launcher on the Mac runs `brctl download` first, so dataless iCloud stubs become real bytes rclone can read. The image prints the paths with `cloudsync prefetch-paths <job|all>`.
 3. Lists both sides. Aborts if the source looks empty (usual Full Disk Access miss) or a `sync` would delete more than `MAX_DELETE` files.
 4. Runs rclone. Writes a log under `~/Library/Logs/cloudsync/`.
 
-`cloudsync dry photos` is the same without writes. `cloudsync schedule install hourly` is the same on a timer (launchd does not inherit Terminal's Full Disk Access — grant it to `~/.local/bin/rclone`).
+`cloudsync dry photos` is the same without writes. `cloudsync schedule install hourly` is the same on a timer. launchd calls the launcher with `run all`, and the Podman machine must be running.
 
 ## Quick start
+
+You need Make, Git, and [Podman](https://podman.io) on the Mac. On a Mac, Podman runs in a virtual machine: run `podman machine init` and `podman machine start` once.
 
 From this directory:
 
 ```bash
-./cloudsync setup
+make setup && make build && make install
+cloudsync setup
 ```
 
 That will:
 
-- copy this script to `~/.local/bin/cloudsync` (not a symlink; the git clone is not load-bearing)
-- install rclone at `~/.local/bin/rclone` (even if Homebrew already has one — that copy is the Full Disk Access target; `cloudsync setup --upgrade` refreshes it)
-- seed `~/.config/cloudsync/` from `examples/` without overwriting files you already have
-
-`make install` copies only the script to `~/.local/bin`. It does not fetch rclone or seed the config, so run `./cloudsync setup` for the full first-run path. `./cloudsync setup --upgrade` re-fetches rclone, and `cloudsync doctor` checks the setup.
+- `make build` check the syntax, build the image `localhost/cloudsync:local` from the tested script, and run `cloudsync help` in it
+- `make install` write the launcher `~/.local/bin/cloudsync` (`PREFIX` changes the folder). The launcher runs `localhost/cloudsync:local`, or `ghcr.io/rbe/cloudsync:latest` when the local image does not exist. The variable `CLOUDSYNC_IMAGE` names another image
+- `cloudsync setup` seed `~/.config/cloudsync/` from the examples in the image, without overwriting files you already have
 
 If `~/.local/bin` is not **first** on your PATH, add this to `~/.zprofile` and open a new terminal:
 
@@ -49,29 +50,41 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### After setup
 
-1. **Remotes:** `rclone config` — add NextCloud / Filen / OneDrive. Skip this if every job is local or iCloud-only.
-2. **Full Disk Access:** grant it to **`~/.local/bin/rclone`** (confirm with `cloudsync doctor`).
-   System Settings → Privacy & Security → Full Disk Access.
-   Without this, iCloud looks empty and a `sync` job would try to wipe the destination; cloudsync aborts instead. Homebrew rclone is the wrong target — FDA on that path breaks after `brew upgrade rclone`.
-3. **Jobs:** `cloudsync edit` — columns are **TAB**-separated (spaces will not parse). Uncomment an example and fix remote names and paths.
+1. **Remotes:** `cloudsync rclone config` — runs rclone in the image with your `~/.config/rclone`. Add NextCloud / Filen / OneDrive. Skip this if every job is local or iCloud-only. A remote that needs a browser login may need `rclone authorize` on a machine with a browser, because the browser cannot reach the callback port in the image. This is untested.
+2. **Full Disk Access:** grant it to the process that runs the Podman machine (System Settings → Privacy & Security → Full Disk Access). Confirm with `cloudsync doctor`.
+   Without this, iCloud looks empty and a `sync` job would try to wipe the destination; cloudsync aborts instead. The grant for `~/.local/bin/rclone` of the old native setup does not apply to the image.
+3. **Jobs:** `cloudsync edit` — columns are **TAB**-separated (spaces will not parse). Uncomment an example and fix remote names and paths. The editor runs on the Mac, and the image checks the job map afterwards.
 4. **Check:** `cloudsync doctor` — Full Disk Access, remotes used by jobs, bisync baselines.
 5. **Preview:** `cloudsync dry <job|all>`
 6. **Run:** `cloudsync run <job|all>`
 
 `cloudsync help` lists every command. The rules of the tool are the ADRs in [docs/adr/](docs/adr/), and open work is [docs/ROADMAP.md](docs/ROADMAP.md).
 
+### What the image sees
+
+The launcher mounts each of these Mac folders at the same path in the image, and sets `HOME` to your home folder: `~/Library/Mobile Documents`, the config folder, the state folder, the log folder, `~/.config/rclone`, and `~/.cache/rclone`. A job path outside these folders, such as `~/Pictures`, is not visible. List more Mac paths, one on each line, in `~/.config/cloudsync/mounts`. The launcher mounts each existing path read-write.
+
+The image keeps the bisync listings in `~/.cache/rclone/bisync`. The old native script kept them in `~/Library/Caches/rclone/bisync`, so run `cloudsync resync <job>` once for each bisync job after the switch.
+
+### Native use
+
+The script still runs without the image on a Mac with bash and rclone: `./cloudsync setup` copies the script and rclone into `~/.local/bin` and grants Full Disk Access to that rclone. Do not install both under one name in `~/.local/bin`.
+
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `setup [--upgrade]` | copy this script + rclone into `~/.local/bin`; seed config |
+| `setup [--upgrade]` | in the image: seed the config. Native script: copy this script + rclone into `~/.local/bin` |
 | `dry <job\|all>` | preview, no writes; also validates the job map |
 | `run <job\|all> [--force]` | real run (`--force` skips empty-source / max-delete only) |
 | `resync <job>` | first-time bisync baseline |
 | `status` / `verify` / `logs` / `doctor` | inspect last run, destination, logs, FDA + job map |
-| `edit` | job map in `$EDITOR`, then validate tabs / placeholders |
+| `edit` | job map in `$EDITOR` on the Mac, then validate tabs / placeholders |
+| `validate` | check the job map (tabs, modes, placeholders) |
+| `prefetch-paths <job\|all>` | print the iCloud paths that `@prefetch` would materialize |
+| `rclone …` | launcher only: run rclone in the image with the same folders, such as `cloudsync rclone config` |
 | `list [jobs\|backups\|icloud-apps]` | job map, destination snapshots, iCloud containers |
-| `schedule install …` | launchd (`hourly`, `daily HH:MM`, or interval seconds) |
+| `schedule install …` | launchd on the Mac (`hourly`, `daily HH:MM`, or interval seconds); also `kick`, `status`, `uninstall` |
 | `clean logs` / `clean backups` | prune local logs or destination backup snapshots |
 
 Bare `cloudsync` opens an interactive menu if [fzf](https://github.com/junegunn/fzf) is installed; otherwise it prints the job list. fzf is optional.
@@ -97,7 +110,7 @@ Paths:
 - `Nx:path` / `Filen:path` — rclone remote (`rclone listremotes`); not the placeholder `Remote:`
 - `~/…` or `/abs` — local
 
-In extra flags, `@prefetch` runs `brctl download` so dataless iCloud files become real bytes. A leading `~/` on a flag argument is expanded (rclone will not). See `examples/jobs.tsv` and `examples/icloud.filter`.
+In extra flags, `@prefetch` makes `brctl download` run on the Mac, so dataless iCloud files become real bytes. A leading `~/` on a flag argument is expanded (rclone will not). See `examples/jobs.tsv` and `examples/icloud.filter`.
 
 ## Safety
 
@@ -109,16 +122,17 @@ Sync backups on the destination are **not** auto-pruned (`cloudsync clean backup
 
 | What | Where |
 | --- | --- |
-| Installed command | `~/.local/bin/cloudsync` (copy; refresh with `./cloudsync setup` from the clone) |
-| rclone (FDA target) | `~/.local/bin/rclone` (`cloudsync setup --upgrade` to refresh) |
+| Launcher | `~/.local/bin/cloudsync` (written by `make install`) |
+| Image | `localhost/cloudsync:local`, or `ghcr.io/rbe/cloudsync` |
 | Job map | `~/.config/cloudsync/jobs.tsv` |
 | Optional overrides | `~/.config/cloudsync/config` (sourced as bash) |
+| More folders for the image | `~/.config/cloudsync/mounts` (one path on each line) |
 | Logs | `~/Library/Logs/cloudsync/` |
 | State / locks | `~/.local/state/cloudsync/` |
 | Sync backups | `<dest>/.cloudsync-backups/<job>/<timestamp>/` |
-| Bisync listings | `~/Library/Caches/rclone/bisync/` |
+| Bisync listings | `~/.cache/rclone/bisync/` |
 
-Scheduled runs use a LaunchAgent whose PATH includes `~/.local/bin`, so they find the rclone that `setup` installed. Terminal often already has Full Disk Access; launchd does not inherit it — grant FDA to **`~/.local/bin/rclone`**, then `cloudsync schedule kick` and `cloudsync status` to confirm.
+Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The agent needs a running Podman machine. After a failed run with no terminal, the launcher shows a macOS notification, unless `NOTIFY=never` is in the config file.
 
 ## Development
 
@@ -126,16 +140,17 @@ Scheduled runs use a LaunchAgent whose PATH includes `~/.local/bin`, so they fin
 
 | Target | Purpose |
 | --- | --- |
-| `make build` | check the syntax of `cloudsync` with `bash -n` (replaces the old `make check`) |
-| `make test` | run the bats tests in `tests/`, on Linux, with a fake rclone |
-| `make format` / `make format-fix` | check or rewrite the script with shfmt |
+| `make build` | check the syntax of `cloudsync` with `bash -n`, copy the script and the examples to `build/dist`, build the image, run `cloudsync help` in it, and save the image tar |
+| `make test` | run the bats tests in `tests/`, on Linux, with a fake rclone, a fake podman, and fake macOS tools |
+| `make format` / `make format-fix` | check or rewrite the scripts with shfmt |
 | `make lint` | run shellcheck |
 | `make gates` | run the six gates |
-| `make install` | copy `cloudsync` to `$(PREFIX)/bin`, `~/.local/bin` by default |
-| `make uninstall` | remove that copy. rclone, the config, the logs, and the launchd agent stay. Remove the schedule with `cloudsync schedule uninstall` |
+| `make install` | write the launcher to `$(PREFIX)/bin`, `~/.local/bin` by default |
+| `make uninstall` | remove the launcher. The image, the config, the logs, and the launchd agent stay. Remove the schedule with `cloudsync schedule uninstall` |
+| `make publish-container` | CI only: build the image for `linux/amd64` and `linux/arm64` from `build/dist` and push it to `ghcr.io/rbe/cloudsync` |
 | `make skills-update` | update the installed RalfSkills |
 
-The old `make setup`, `make upgrade`, and `make doctor` are script commands now: `./cloudsync setup`, `./cloudsync setup --upgrade`, and `cloudsync doctor`.
+The Containerfile compiles nothing. The image holds the script that `make build` tested.
 
 ## License
 
