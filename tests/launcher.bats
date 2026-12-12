@@ -233,3 +233,12 @@ run_launcher() {
   [[ "$call" == *"-v $HOME/.config/rclone:$HOME/.config/rclone "* ]]
   [[ "$call" == *" localhost/cloudsync:local config show" ]]
 }
+
+@test "the launcher stops with a message when no image exists" {
+  printf '%s\n' '#!/bin/sh' 'case "$1" in image|pull) exit 1 ;; esac' "printf '%s\\n' \"podman \$*\" >>\"$TOOLS_LOG\"" >"$FAKES/podman"
+  chmod 755 "$FAKES/podman"
+  run_launcher status
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cloudsync: no image. Run make image in the checkout of cloudsync"* ]]
+  ! grep -q 'podman run' "$TOOLS_LOG"
+}
