@@ -7,7 +7,7 @@
 # The image is, in this order:
 #   1. the image that the variable @IMAGE_VAR@ names
 #   2. @LOCAL_IMAGE@, when make image built it on this machine
-#   3. @IMAGE@:latest
+#   3. @IMAGE@:latest, pulled when Podman does not have it
 #
 # Each host folder is mounted at the same path, and HOME is the host home, so
 # a path in the job map means the same inside and outside the image.
@@ -28,6 +28,10 @@ if [ -z "$image" ]; then
     image="@LOCAL_IMAGE@"
   else
     image="@IMAGE@:latest"
+    if ! podman image exists "$image" && ! podman pull -q "$image" >/dev/null; then
+      printf '%s\n' "$name: no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." >&2
+      exit 1
+    fi
   fi
 fi
 
