@@ -142,7 +142,8 @@ _seed_config() {
     printf '%s\n' \
       '# Optional cloudsync overrides (sourced as bash). Uncomment to change defaults.' \
       '#MAX_DELETE=50' \
-      '#NOTIFY=auto' >"$CONFIG_FILE" || return 1
+      '#NOTIFY=auto' \
+      '#IMAGE_PULL_DAYS=7' >"$CONFIG_FILE" || return 1
     ok "seeded  $CONFIG_FILE"
   fi
 }
@@ -1327,9 +1328,10 @@ USAGE
   cloudsync clean  backups [--days N | --keep K] [--dry-run]  purge old destination backups
   cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]   set up the launchd agent on the Mac
   cloudsync schedule <kick|status|uninstall>   trigger a manual run / show schedule / remove
+  cloudsync update                      pull the newest published image now
   cloudsync rclone <args>               run rclone of the image, such as: cloudsync rclone config
 
-  The launcher on the Mac runs edit, schedule, rclone, brctl, and the failure
+  The launcher on the Mac runs edit, schedule, update, rclone, brctl, and the failure
   notification. It runs every other command in the container image.
 
   cloudsync help
@@ -1404,7 +1406,7 @@ main() {
     ;;
   verify) cmd_verify "$@" ;;
   status) cmd_status ;;
-  edit | schedule)
+  edit | schedule | update)
     err "$cmd: the launcher runs it on the Mac, not the image."
     exit 1
     ;;

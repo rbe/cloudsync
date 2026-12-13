@@ -39,7 +39,7 @@ cloudsync setup
 That will:
 
 - `make build` check the syntax, build the image `localhost/cloudsync:local` from the tested script, and run `cloudsync help` in it
-- `make install` write the launcher `~/.local/bin/cloudsync` (`PREFIX` changes the folder). The launcher runs `localhost/cloudsync:local`, or `ghcr.io/rbe/cloudsync:latest` when the local image does not exist. The variable `CLOUDSYNC_IMAGE` names another image
+- `make install` write the launcher `~/.local/bin/cloudsync` (`PREFIX` changes the folder). The launcher runs `localhost/cloudsync:local`, or `ghcr.io/rbe/cloudsync:latest` when the local image does not exist. The variable `CLOUDSYNC_IMAGE` names another image. When the launcher uses the published image, it pulls a newer one before `run`, `dry`, and `resync` if the last pull is older than `IMAGE_PULL_DAYS` days (config file, default 7, `0` = never). A failed or hanging pull (`IMAGE_PULL_TIMEOUT`, default 120 seconds) only prints a warning, and the run goes on with the image on the machine. The time of the last pull is in `~/.local/state/cloudsync/image-pulled`. `cloudsync update` pulls the published image now. The old image stays on the machine until you run `podman image prune`
 - `cloudsync setup` seed `~/.config/cloudsync/` from the examples in the image, without overwriting files you already have
 
 If `~/.local/bin` is not **first** on your PATH, add this to `~/.zprofile` and open a new terminal:
@@ -80,6 +80,7 @@ The image with the launcher is the only supported form ([ADR-0008](docs/adr/ADR-
 | `edit` | job map in `$EDITOR` on the Mac, then validate tabs / placeholders |
 | `validate` | check the job map (tabs, modes, placeholders) |
 | `prefetch-paths <job\|all>` | print the iCloud paths that `@prefetch` would materialize |
+| `update` | launcher only: pull the newest published image `ghcr.io/rbe/cloudsync:latest` now |
 | `rclone …` | launcher only: run rclone in the image with the same folders, such as `cloudsync rclone config` |
 | `list [jobs\|backups\|icloud-apps]` | job map, destination snapshots, iCloud containers |
 | `schedule install …` | launchd on the Mac (`hourly`, `daily HH:MM`, or interval seconds); also `kick`, `status`, `uninstall` |

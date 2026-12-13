@@ -28,6 +28,13 @@
                              #   auto = only for non-interactive (launchd) runs
                              #   always = also for manual runs | never = off
 
+# --- image updates (read by the launcher on the Mac) ------------------------
+#IMAGE_PULL_DAYS=7           # before run, dry, and resync the launcher pulls the published image
+                             # when the last pull is older than this many days. A failed pull
+                             # only warns. 0 = never. A local image from make image, or the
+                             # variable CLOUDSYNC_IMAGE, is never pulled. cloudsync update pulls now
+#IMAGE_PULL_TIMEOUT=120      # seconds before the launcher stops a pull that hangs (0 = no limit)
+
 # --- folders -----------------------------------------------------------------
 # The launcher sets the folders before it starts the image, so this file cannot
 # change them. Set CLOUDSYNC_CONFIG_DIR, CLOUDSYNC_STATE_DIR, or CLOUDSYNC_LOG_DIR

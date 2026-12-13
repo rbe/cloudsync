@@ -7,7 +7,9 @@
 # The image is, in this order:
 #   1. the image that the variable @IMAGE_VAR@ names
 #   2. @LOCAL_IMAGE@, when make image built it on this machine
-#   3. @IMAGE@:latest, pulled when Podman does not have it
+#   3. @IMAGE@:latest, pulled when Podman does not have it, and pulled again
+#      before run, dry, and resync when the last pull is older than
+#      IMAGE_PULL_DAYS days (config file, default 7, 0 = never)
 #
 # Each host folder is mounted at the same path, and HOME is the host home, so
 # a path in the job map means the same inside and outside the image.
@@ -30,15 +32,22 @@ jobs_file="$config_dir/jobs.tsv"
 
 mkdir -p "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
 
+# The value of a name in the config file, or $2 when the file has none. The
+# config file is sourced as bash by the script, and the launcher reads only the
+# simple form NAME=value (quotes allowed), the last line that sets it.
+config_value() {
+  value=""
+  if [ -f "$config_dir/config" ]; then
+    value="$(sed -n "s/^$1=[\"']*\([A-Za-z0-9_.-]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
+  fi
+  printf '%s' "${value:-$2}"
+}
+
 # A macOS notification after a failed run. NOTIFY in the config file is
 # auto (only when no terminal shows the output), always, or never.
 notify_failure() {
   command -v osascript >/dev/null 2>&1 || return 0
-  mode=auto
-  if [ -f "$config_dir/config" ]; then
-    value="$(sed -n "s/^NOTIFY=[\"']*\([a-z]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
-    [ -z "$value" ] || mode="$value"
-  fi
+  mode="$(config_value NOTIFY auto)"
   case "$mode" in
   never) return 0 ;;
   always) ;;
@@ -62,14 +71,82 @@ if ! command -v podman >/dev/null 2>&1; then
   stop_before_image "${1:-}" "podman is not installed or not in PATH. Install Podman first." 127
 fi
 
+# The time of the last pull of the published image, in seconds since 1970, is
+# in the file image-pulled of the state folder.
+pull_stamp="$state_dir/image-pulled"
+
+# podman pull, stopped after IMAGE_PULL_TIMEOUT seconds (default 120, 0 = no
+# limit), so that
+# a network that hangs cannot hold a scheduled run. Prints the reason on
+# standard error and returns 1 when the pull fails or runs out of time.
+pull_limited() {
+  limit="$(config_value IMAGE_PULL_TIMEOUT 120)"
+  case "$limit" in '' | *[!0-9]*) limit=120 ;; esac
+  podman pull -q "$1" >/dev/null &
+  pull_pid=$!
+  waited=0
+  while kill -0 "$pull_pid" 2>/dev/null; do
+    if [ "$limit" -gt 0 ] && [ "$waited" -ge "$limit" ]; then
+      kill "$pull_pid" 2>/dev/null || true
+      wait "$pull_pid" 2>/dev/null || true
+      printf '%s\n' "$name: podman pull of $1 ran longer than IMAGE_PULL_TIMEOUT=${limit}s and was stopped." >&2
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pull_pid"
+}
+
+# Pull the published image, and keep the time when it worked.
+pull_published_image() {
+  pull_limited "$1" || return 1
+  date +%s >"$pull_stamp" 2>/dev/null || true
+}
+
+# True when IMAGE_PULL_DAYS in the config file (default 7, 0 = never) has
+# passed since the last pull. Without the file image-pulled the pull is due.
+image_pull_due() {
+  days="$(config_value IMAGE_PULL_DAYS 7)"
+  case "$days" in '' | *[!0-9]*) days=7 ;; esac
+  [ "$days" -gt 0 ] || return 1
+  last=""
+  [ ! -f "$pull_stamp" ] || read -r last <"$pull_stamp" || true
+  case "$last" in '' | *[!0-9]*) return 0 ;; esac
+  [ $(($(date +%s) - last)) -ge $((days * 86400)) ]
+}
+
+# The command update pulls the published image now, whichever image the
+# launcher would run. It is the only command that needs no image first.
+if [ "${1:-}" = update ]; then
+  if pull_published_image "@IMAGE@:latest"; then
+    printf '%s\n' "$name: pulled @IMAGE@:latest" >&2
+    exit 0
+  fi
+  printf '%s\n' "$name: cannot pull @IMAGE@:latest. Check the network, or run podman login ghcr.io when @IMAGE@ is private." >&2
+  exit 1
+fi
+
 image="$(printenv @IMAGE_VAR@ || true)"
 if [ -z "$image" ]; then
   if podman image exists "@LOCAL_IMAGE@"; then
     image="@LOCAL_IMAGE@"
   else
     image="@IMAGE@:latest"
-    if ! podman image exists "$image" && ! podman pull -q "$image" >/dev/null; then
-      stop_before_image "${1:-}" "no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." 1
+    if ! podman image exists "$image"; then
+      if ! pull_published_image "$image"; then
+        stop_before_image "${1:-}" "no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." 1
+      fi
+    else
+      # A scheduled run would never see a newer published image without this.
+      # A failed pull only warns: the run goes on with the image it has.
+      case "${1:-}" in
+      run | dry | resync)
+        if image_pull_due && ! pull_published_image "$image"; then
+          printf '%s\n' "$name: warning: cannot pull a newer $image. Continuing with the image on this machine." >&2
+        fi
+        ;;
+      esac
     fi
   fi
 fi

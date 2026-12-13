@@ -323,3 +323,150 @@ run_launcher() {
   [[ "$path_line" == *"<string>$FAKES:"* ]]
   [[ "$path_line" == *":/opt/podman/bin:"* ]]
 }
+
+# A podman where the local image is missing (unless the file local-image
+# exists) and the published image exists. `pull` is one line in $TOOLS_LOG. It fails when the file pull-fails exists,
+# and hangs when the file pull-hangs exists.
+write_published_podman() {
+  cat >"$FAKES/podman" <<FAKE
+#!/bin/sh
+if [ "\$1 \$2" = "image exists" ]; then
+  if [ "\$3" = "localhost/cloudsync:local" ]; then [ -f "$BATS_TEST_TMPDIR/local-image" ]; exit; fi
+  [ ! -f "$BATS_TEST_TMPDIR/no-published-image" ]
+  exit
+fi
+printf '%s\n' "podman \$*" | tr '\n' '|' | sed 's/|\$/\n/' >>"$TOOLS_LOG"
+if [ "\$1" = pull ]; then
+  [ ! -f "$BATS_TEST_TMPDIR/pull-hangs" ] || exec sleep 30
+  [ ! -f "$BATS_TEST_TMPDIR/pull-fails" ] || exit 1
+fi
+FAKE
+  chmod 755 "$FAKES/podman"
+  STAMP="$CLOUDSYNC_STATE_DIR/image-pulled"
+}
+
+# The last pull was $1 days ago.
+write_pull_stamp() {
+  mkdir -p "$CLOUDSYNC_STATE_DIR"
+  printf '%s\n' "$(($(date +%s) - $1 * 86400))" >"$STAMP"
+}
+
+@test "without a record of a pull, the published image is pulled before the run, and the time is kept" {
+  write_published_podman
+  run_launcher run photos
+  [ "$status" -eq 0 ]
+  [ "$(grep -n '^podman' "$TOOLS_LOG" | head -1 | cut -d: -f2-)" = "podman pull -q ghcr.io/rbe/cloudsync:latest" ]
+  [[ "$(cat "$TOOLS_LOG")" == *"ghcr.io/rbe/cloudsync:latest run photos" ]]
+  [ "$(cat "$STAMP")" -ge "$(($(date +%s) - 60))" ]
+}
+
+@test "a pull of less than 7 days ago keeps the image as it is" {
+  write_published_podman
+  write_pull_stamp 6
+  run_launcher run photos
+  [ "$status" -eq 0 ]
+  ! grep -q '^podman pull' "$TOOLS_LOG"
+}
+
+@test "a pull of 8 days ago is pulled again before run, dry, and resync" {
+  write_published_podman
+  for command in run dry resync; do
+    : >"$TOOLS_LOG"
+    write_pull_stamp 8
+    run_launcher "$command" photos
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^podman pull' "$TOOLS_LOG")" -eq 1 ]
+  done
+}
+
+@test "IMAGE_PULL_DAYS in the config file sets the days, and 0 never pulls" {
+  write_published_podman
+  write_pull_stamp 2
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'IMAGE_PULL_DAYS=1\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  run_launcher run photos
+  [ "$(grep -c '^podman pull' "$TOOLS_LOG")" -eq 1 ]
+  : >"$TOOLS_LOG"
+  rm -f "$STAMP"
+  printf 'IMAGE_PULL_DAYS=0\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  run_launcher run photos
+  [ "$status" -eq 0 ]
+  ! grep -q '^podman pull' "$TOOLS_LOG"
+}
+
+@test "a failed pull warns, keeps the old record, and the run goes on" {
+  write_published_podman
+  write_pull_stamp 8
+  old="$(cat "$STAMP")"
+  : >"$BATS_TEST_TMPDIR/pull-fails"
+  run_launcher run photos
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: cannot pull a newer ghcr.io/rbe/cloudsync:latest. Continuing with the image on this machine."* ]]
+  [[ "$(cat "$TOOLS_LOG")" == *"ghcr.io/rbe/cloudsync:latest run photos" ]]
+  [ "$(cat "$STAMP")" = "$old" ]
+}
+
+@test "a pull that hangs is stopped after IMAGE_PULL_TIMEOUT, and the run goes on" {
+  write_published_podman
+  write_pull_stamp 8
+  : >"$BATS_TEST_TMPDIR/pull-hangs"
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'IMAGE_PULL_TIMEOUT=1\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  SECONDS=0
+  run_launcher run photos
+  [ "$SECONDS" -lt 15 ]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ran longer than IMAGE_PULL_TIMEOUT=1s"* ]]
+  [[ "$output" == *"warning: cannot pull a newer"* ]]
+}
+
+@test "the local image and the variable CLOUDSYNC_IMAGE are never pulled" {
+  write_published_podman
+  write_pull_stamp 30
+  : >"$BATS_TEST_TMPDIR/local-image"
+  run_launcher run photos
+  [[ "$(cat "$TOOLS_LOG")" == *" localhost/cloudsync:local run photos" ]]
+  ! grep -q '^podman pull' "$TOOLS_LOG"
+  rm "$BATS_TEST_TMPDIR/local-image"
+  : >"$TOOLS_LOG"
+  CLOUDSYNC_IMAGE=example.test/cloudsync:1 run_launcher run photos
+  ! grep -q '^podman pull' "$TOOLS_LOG"
+}
+
+@test "a command that is not run, dry, or resync does not pull" {
+  write_published_podman
+  write_pull_stamp 30
+  run_launcher status
+  [ "$status" -eq 0 ]
+  ! grep -q '^podman pull' "$TOOLS_LOG"
+}
+
+@test "update pulls the published image now, keeps the time, and starts no container" {
+  write_published_podman
+  write_pull_stamp 1
+  old="$(cat "$STAMP")"
+  run_launcher update
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cloudsync: pulled ghcr.io/rbe/cloudsync:latest"* ]]
+  [ "$(cat "$TOOLS_LOG")" = "podman pull -q ghcr.io/rbe/cloudsync:latest" ]
+  [ "$(cat "$STAMP")" -gt "$old" ]
+}
+
+@test "update exits 1 and names the cause when the pull fails, and sends no notification" {
+  fake_tool osascript "$FAKES"
+  write_published_podman
+  : >"$BATS_TEST_TMPDIR/pull-fails"
+  run_launcher update
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot pull ghcr.io/rbe/cloudsync:latest"* ]]
+  [ "$(grep -c '^osascript' "$TOOLS_LOG")" -eq 0 ]
+}
+
+@test "when the published image is missing and the pull fails, the launcher still says no image" {
+  write_published_podman
+  : >"$BATS_TEST_TMPDIR/no-published-image"
+  : >"$BATS_TEST_TMPDIR/pull-fails"
+  run_launcher run photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cloudsync: no image. Run make image"* ]]
+}
