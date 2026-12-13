@@ -115,6 +115,8 @@ In extra flags, `@prefetch` makes `brctl download` run on the Mac, so dataless i
 
 On real `sync` / `bisync` runs, cloudsync aborts if a side lists 0 files (empty or unreadable — the usual Full Disk Access miss), or if a `sync` would delete more than `MAX_DELETE` files (default 50). `cloudsync run <job> --force` skips that gate only. It does **not** skip job-map validation or the bisync baseline check (`cloudsync resync <job>` is still required before the first bisync run).
 
+A hung rclone would keep the lock of its job, and every later scheduled run of that job would print "already running" and skip. So cloudsync stops the rclone command of a job after `MAX_RUNTIME` seconds (default 21600, which is 6 hours; `0` means no limit). It sends TERM, and KILL after `RUNTIME_KILL_GRACE` seconds (default 30). The run records the outcome `timeout`, prints an error, exits with status 1 so that the launcher notifies you, and frees the lock. `cloudsync status` shows `TIMEOUT`. Both values are in the config file.
+
 Sync backups on the destination are **not** auto-pruned (`cloudsync clean backups`). Per-run logs are pruned after each run unless `AUTO_CLEAN=0` in the config file.
 
 ## Files
