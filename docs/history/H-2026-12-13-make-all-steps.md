@@ -1,7 +1,7 @@
 ---
 id: H-2026-12-13-make-all-steps
 title: make all runs every step in cloudsync
-status: started
+status: closed
 adrs: []
 skills: [r-develop, r-review, r-record]
 roadmap: []
@@ -24,4 +24,4 @@ The Makefile has the new target `clean`, which removes `build/`. Before, `make c
 
 ## Release
 
-Not invoked yet.
+The merge of the branch `claude/project-thread-udal7v` into `main` ships this slice.
