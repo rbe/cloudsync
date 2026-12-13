@@ -427,13 +427,22 @@ cmd_validate() {
 # ---------------------------------------------------------------------------
 # Pre-flight safety gate (sync/bisync, real runs only)
 # ---------------------------------------------------------------------------
-# Count files rclone can actually see at a path (0 => empty OR unreadable).
-# Uses --json so humanized size output ("1.234k") cannot be mis-parsed as 1.
-count_objects() {
-  local json n
-  json="$(rclone size --json "$1" "${@:2}" 2>/dev/null)" || json=""
-  n="$(printf '%s' "$json" | sed -n 's/.*"count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
-  printf '%s' "${n:-0}"
+# True if rclone lists at least one file at the path, with the job flags. It
+# stops early: head ends after the first file, and rclone then ends with
+# SIGPIPE (status 141) at its next write, so a large tree is not walked to
+# the end. The status of rclone decides, not the status of the pipeline
+# (pipefail would report 141). A path counts as empty or unreadable when
+# rclone prints no file, or when it ends with an error other than SIGPIPE,
+# such as a folder it may not read after the first file.
+path_has_files() {
+  local first status
+  first="$(
+    rclone lsf "$1" --recursive --files-only "${@:2}" 2>/dev/null | head -n 1
+    exit "${PIPESTATUS[0]}"
+  )"
+  status=$?
+  [ -n "$first" ] || return 1
+  [ "$status" -eq 0 ] || [ "$status" -eq 141 ]
 }
 
 # Refuse if a path lists 0 files — the classic "source came back empty because
@@ -441,10 +450,7 @@ count_objects() {
 preflight_empty() {
   local name="$1" path="$2"
   shift 2
-  local n
-  n="$(count_objects "$path" "$@")"
-  n="${n:-0}"
-  if [ "$n" -eq 0 ]; then
+  if ! path_has_files "$path" "$@"; then
     err "[$name] ABORT: '$path' lists 0 files (empty or unreadable)."
     err "          Refusing — a mirror from here could DELETE the other side."
     err "          If this is local/iCloud, the runner probably lacks Full Disk Access."

@@ -19,6 +19,25 @@ setup() {
   [[ "$output" == *"ABORTED"* ]]
 }
 
+@test "a sync from a source that rclone cannot read to the end aborts" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf '/src\n' >"$FAKE_RCLONE_DIR/unreadable-paths"
+  run_cloudsync run photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ABORT"*"lists 0 files (empty or unreadable)"* ]]
+  [ -z "$(rclone_writes)" ]
+}
+
+@test "the empty-source check stops at the first file of a large source and lets the sync run" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  : >"$FAKE_RCLONE_DIR/many-files"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+  grep -q '^lsf /src --recursive --files-only --exclude /.cloudsync-backups/\*\*' "$CALLS"
+  ! grep -q '^size ' "$CALLS"
+  [[ "$(rclone_writes)" == "sync /src Nx:Photos"* ]]
+}
+
 @test "a sync that would delete more than MAX_DELETE files aborts" {
   write_jobs 'photos\tsync\t/src\tNx:Photos'
   printf 'Deleted: 60 (files), 0 (dirs)\n' >"$FAKE_RCLONE_DIR/dry-run-output"
