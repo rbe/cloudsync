@@ -94,12 +94,20 @@ target_of() {
   printf '%s' "$target"
 }
 
+# True when a job line of the job map (not a comment) names @prefetch.
+jobs_prefetch() {
+  [ -f "$jobs_file" ] || return 1
+  grep -v '^[[:space:]]*#' "$jobs_file" | grep -q '@prefetch'
+}
+
 # Ask the image which iCloud paths the job would prefetch, then run brctl on
 # each one. A failure here only skips the prefetch: the run reports the error.
+# Without @prefetch in the job map, the launcher starts no extra container.
 prefetch() {
   target="$(target_of "$@")"
   [ -n "$target" ] || return 0
   command -v brctl >/dev/null 2>&1 || return 0
+  jobs_prefetch || return 0
   paths="$(run_container "" prefetch-paths "$target" 2>/dev/null </dev/null)" || return 0
   printf '%s\n' "$paths" | while IFS= read -r path; do
     [ -n "$path" ] || continue

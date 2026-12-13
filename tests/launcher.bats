@@ -44,6 +44,12 @@ FAKE
   chmod 755 "$FAKES/podman"
 }
 
+# A job map with one @prefetch job, so run, dry, and resync ask the image.
+write_prefetch_jobs() {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'photos\tcopy\tiCloudAll\tNx:p\t@prefetch\n' >"$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
+}
+
 run_launcher() {
   PATH="$FAKES:$PATH" run "$LAUNCHER" "$@"
 }
@@ -121,6 +127,7 @@ run_launcher() {
 
 @test "run asks the image for the paths, runs brctl on each, then runs the job" {
   fake_tool brctl "$FAKES"
+  write_prefetch_jobs
   printf '%s\n%s\n' "$ICLOUD" "$ICLOUD/com~apple~CloudDocs/Docs" >"$BATS_TEST_TMPDIR/prefetch-answer"
   run_launcher run photos --force
   [ "$status" -eq 0 ]
@@ -133,11 +140,24 @@ run_launcher() {
 
 @test "dry and resync prefetch too" {
   fake_tool brctl "$FAKES"
+  write_prefetch_jobs
   printf '%s\n' "$ICLOUD" >"$BATS_TEST_TMPDIR/prefetch-answer"
   run_launcher dry all
   run_launcher resync photos
   [ "$(grep -c '^brctl download' "$TOOLS_LOG")" -eq 2 ]
   [[ "$(grep -c 'prefetch-paths' "$TOOLS_LOG")" -eq 2 ]]
+}
+
+@test "without @prefetch in a job line, run starts only the container of the run" {
+  fake_tool brctl "$FAKES"
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf '# old\tcopy\tiCloudAll\tNx:p\t@prefetch\nphotos\tcopy\t/src\tNx:p\n' >"$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
+  printf '%s\n' "$ICLOUD" >"$BATS_TEST_TMPDIR/prefetch-answer"
+  run_launcher run all
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^podman' "$TOOLS_LOG")" -eq 1 ]
+  [ "$(grep -c 'prefetch-paths' "$TOOLS_LOG")" -eq 0 ]
+  [ "$(grep -c '^brctl' "$TOOLS_LOG")" -eq 0 ]
 }
 
 @test "a command that is not run, dry, or resync starts no brctl" {
