@@ -142,7 +142,8 @@ _seed_config() {
     printf '%s\n' \
       '# Optional cloudsync overrides (sourced as bash). Uncomment to change defaults.' \
       '#MAX_DELETE=50' \
-      '#NOTIFY=auto' >"$CONFIG_FILE" || return 1
+      '#NOTIFY=auto' \
+      '#PODMAN_MACHINE_START=1' >"$CONFIG_FILE" || return 1
     ok "seeded  $CONFIG_FILE"
   fi
 }
