@@ -56,15 +56,14 @@ LOCK_STALE_HOURS=12        # remove orphaned lock dirs older than this (crashed 
 BACKUP_RETENTION_DAYS=90   # default age cutoff for 'backups clean' (sync backup-dir snapshots)
 
 TS() { date +%Y%m%d-%H%M%S; }
+# Messages go to standard error, in color only when it is a terminal.
+COLOR_ERR="" COLOR_INFO="" COLOR_OK="" COLOR_END=""
 if [ -t 2 ]; then
-  err() { printf '\033[31m%s\033[0m\n' "$*" >&2; }
-  info() { printf '\033[36m%s\033[0m\n' "$*" >&2; }
-  ok() { printf '\033[32m%s\033[0m\n' "$*" >&2; }
-else
-  err() { printf '%s\n' "$*" >&2; }
-  info() { printf '%s\n' "$*" >&2; }
-  ok() { printf '%s\n' "$*" >&2; }
+  COLOR_ERR=$'\033[31m' COLOR_INFO=$'\033[36m' COLOR_OK=$'\033[32m' COLOR_END=$'\033[0m'
 fi
+err() { printf '%s%s%s\n' "$COLOR_ERR" "$*" "$COLOR_END" >&2; }
+info() { printf '%s%s%s\n' "$COLOR_INFO" "$*" "$COLOR_END" >&2; }
+ok() { printf '%s%s%s\n' "$COLOR_OK" "$*" "$COLOR_END" >&2; }
 
 # Stop when the launcher did not pass a folder, then read the config file and
 # create the folders. Every command but help calls it first.
@@ -312,7 +311,7 @@ parse_extra() {
   done
 }
 
-# Look up one job; sets globals J_NAME J_MODE J_SRC J_DST J_EXTRA. Returns 1 if absent.
+# Look up one job; sets globals J_MODE J_SRC J_DST J_EXTRA. Returns 1 if absent.
 load_job() {
   local want="$1"
   [ -f "$JOBS_FILE" ] || {
@@ -322,8 +321,6 @@ load_job() {
   while IFS=$'\t' read -r name mode src dst extra; do
     case "$name" in '' | \#*) continue ;; esac
     if [ "$name" = "$want" ]; then
-      # shellcheck disable=SC2034 # J_NAME is part of the job record that load_job sets
-      J_NAME="$name"
       J_MODE="$mode"
       J_SRC="$src"
       J_DST="$dst"
