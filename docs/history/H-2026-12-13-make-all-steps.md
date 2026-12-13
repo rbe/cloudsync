@@ -1,0 +1,27 @@
+---
+id: H-2026-12-13-make-all-steps
+title: make all runs every step in cloudsync
+status: started
+adrs: []
+skills: [r-develop, r-review, r-record]
+roadmap: []
+proposals: []
+---
+
+# make all runs every step in cloudsync
+
+## Plan
+
+`r-plan` was not invoked. On 13 December 2026 the owner chose to fix this project for `make all` of RalfSkills, which runs `clean`, `setup`, `build`, `image`, and `install`.
+
+## Develop
+
+The Makefile has the new target `clean`, which removes `build/`. Before, `make clean` did nothing. The target `all` comes with the next RalfSkills version.
+
+## Review
+
+`make gates` passed in a cloud session on 13 December 2026, with Podman.
+
+## Release
+
+Not invoked yet.
