@@ -6,7 +6,7 @@ ARG RCLONE_IMAGE=docker.io/rclone/rclone:1.76.1
 FROM ${RCLONE_IMAGE}
 
 # bash runs the script. tzdata lets TZ of the launcher set the time zone.
-RUN apk add --no-cache bash tzdata
+RUN apk add -q --no-cache bash tzdata
 
 COPY --chmod=755 dist/cloudsync /usr/local/bin/cloudsync
 COPY dist/examples /usr/share/cloudsync/examples
