@@ -46,7 +46,9 @@ TRANSFERS=6
 CHECKERS=12
 MAX_DELETE=50 # sync/bisync abort if a run would delete more than this many files
 BACKUP_ROOT_NAME=".cloudsync-backups"
-FORCE=0 # set by 'run --force' to bypass the pre-flight safety gate
+FORCE=0               # set by 'run --force' to bypass the pre-flight safety gate
+MAX_RUNTIME=21600     # seconds a job's rclone command may run before cloudsync stops it (0 = no limit)
+RUNTIME_KILL_GRACE=30 # seconds between the TERM and the KILL of a command that ran out of time
 
 # Log/state retention (override in $CONFIG_FILE)
 AUTO_CLEAN=1               # prune logs automatically after each run/dry
@@ -78,12 +80,25 @@ load_folders() {
   fi
   # shellcheck source=/dev/null
   if [ -f "$CONFIG_FILE" ]; then . "$CONFIG_FILE" || return 1; fi
+  whole_number_or_default MAX_RUNTIME 21600
+  whole_number_or_default RUNTIME_KILL_GRACE 30
   # The backup folder of a sync job is never part of the transfer.
   BACKUP_EXCLUDE=(--exclude "/$BACKUP_ROOT_NAME/**")
   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" || {
     err "cloudsync: cannot create the folders $CONFIG_DIR, $LOG_DIR, $STATE_DIR"
     return 1
   }
+}
+
+# A config value that is no whole number would stop every scheduled run. Warn
+# and use the default $2 for the name $1 instead.
+whole_number_or_default() {
+  case "${!1}" in
+  '' | *[!0-9]*)
+    err "cloudsync: $1 in the config file is '${!1}', not a whole number. Using $2."
+    printf -v "$1" '%s' "$2"
+    ;;
+  esac
 }
 
 need_rclone() {
@@ -142,7 +157,8 @@ _seed_config() {
     printf '%s\n' \
       '# Optional cloudsync overrides (sourced as bash). Uncomment to change defaults.' \
       '#MAX_DELETE=50' \
-      '#NOTIFY=auto' >"$CONFIG_FILE" || return 1
+      '#NOTIFY=auto' \
+      '#MAX_RUNTIME=21600' >"$CONFIG_FILE" || return 1
     ok "seeded  $CONFIG_FILE"
   fi
 }
@@ -584,17 +600,46 @@ _do_job() {
   job_command "$name" "$src" "$dst" "$dry" "$resync" "$log" || return 1
   info "[$name] mode=$J_MODE  dry=$dry  $src  ->  $dst"
   info "       log: $log"
-  "${JOB_CMD[@]}"
+  local began=$SECONDS
+  run_limited "${JOB_CMD[@]}"
   rc=$?
   detail="$(log_summary "$log")"
   [ $rc -eq 0 ] && outcome=ok
+  if ran_out_of_time $rc $((SECONDS - began)); then
+    outcome=timeout
+    detail="stopped after ${MAX_RUNTIME}s (MAX_RUNTIME)${detail:+, $detail}"
+  fi
   [ "$dry" = 0 ] && record_status "$name" "$rc" $((SECONDS - start)) "$outcome" "$detail"
   if [ $rc -eq 0 ]; then
     ok "[$name] done (rc=0) — $detail"
+  elif [ "$outcome" = timeout ]; then
+    err "[$name] TIMEOUT: rclone ran longer than MAX_RUNTIME=${MAX_RUNTIME}s and was stopped (see $log)"
   else
     err "[$name] FAILED rc=$rc (see $log)"
   fi
   return $rc
+}
+
+# Run the command, and stop it after MAX_RUNTIME seconds (0 = no limit). timeout
+# sends TERM, and KILL after RUNTIME_KILL_GRACE seconds. A hung rclone then
+# frees the lock of its job, so the next scheduled run starts.
+run_limited() {
+  if [ "$MAX_RUNTIME" -gt 0 ]; then
+    timeout -k "$RUNTIME_KILL_GRACE" "$MAX_RUNTIME" "$@"
+  else
+    "$@"
+  fi
+}
+
+# True when the exit status $1 is the one that timeout leaves after TERM (143,
+# or 124 for GNU timeout) or KILL (137), and the command ran $2 seconds, as
+# long as the limit or longer.
+ran_out_of_time() {
+  [ "$MAX_RUNTIME" -gt 0 ] || return 1
+  case "$1" in
+  124 | 137 | 143) [ "$2" -ge "$MAX_RUNTIME" ] ;;
+  *) return 1 ;;
+  esac
 }
 
 # True when the bisync job has its baseline. Otherwise it names resync.
@@ -977,6 +1022,10 @@ cmd_status() {
       aborted)
         c=33
         word=ABORTED
+        ;;
+      timeout)
+        c=31
+        word=TIMEOUT
         ;;
       *)
         c=31

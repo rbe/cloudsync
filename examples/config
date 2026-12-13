@@ -13,6 +13,11 @@
 #MAX_DELETE=50               # abort a run that would delete more than this many files
                              # (override per-run with: cloudsync run <job> --force)
 
+# --- run time limit ----------------------------------------------------------
+#MAX_RUNTIME=21600           # seconds an rclone command of a job may run (6 h); then cloudsync
+                             # stops it, records "timeout", and the run fails. 0 = no limit
+#RUNTIME_KILL_GRACE=30       # seconds between the TERM and the KILL of a stopped command
+
 # --- log / state housekeeping ------------------------------------------------
 #AUTO_CLEAN=1                # 1 = prune logs automatically after each run/dry, 0 = off
 #LOG_RETENTION_DAYS=30       # delete per-run logs older than this many days
