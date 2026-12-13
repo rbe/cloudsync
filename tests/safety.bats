@@ -295,3 +295,55 @@ setup() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"No backup snapshots found"* ]]
 }
+
+@test "a run that outlasts MAX_RUNTIME is stopped, records timeout, exits 1, and frees the lock" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  printf 'MAX_RUNTIME=1\nNOTIFY=never\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  printf '30\n' >"$FAKE_RCLONE_DIR/sleep-seconds"
+  SECONDS=0
+  run_cloudsync run photos
+  [ "$SECONDS" -lt 15 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"TIMEOUT"* ]]
+  [[ "$output" == *"MAX_RUNTIME=1s"* ]]
+  [[ "$(cut -f4,5 "$CLOUDSYNC_STATE_DIR/status/photos")" == "timeout"$'\t'"stopped after 1s (MAX_RUNTIME)"* ]]
+  [ ! -d "$CLOUDSYNC_STATE_DIR/locks/photos.lock" ]
+  run_cloudsync status
+  [[ "$output" == *"TIMEOUT"* ]]
+}
+
+@test "a run that ignores TERM is killed after RUNTIME_KILL_GRACE" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  printf 'MAX_RUNTIME=1\nRUNTIME_KILL_GRACE=1\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  printf '30\n' >"$FAKE_RCLONE_DIR/sleep-seconds"
+  : >"$FAKE_RCLONE_DIR/ignore-term"
+  SECONDS=0
+  run_cloudsync run photos
+  [ "$SECONDS" -lt 15 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"TIMEOUT"* ]]
+}
+
+@test "MAX_RUNTIME=0 sets no limit" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  printf 'MAX_RUNTIME=0\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  printf '2\n' >"$FAKE_RCLONE_DIR/sleep-seconds"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+  [[ "$(cut -f4 "$CLOUDSYNC_STATE_DIR/status/photos")" == ok ]]
+}
+
+@test "a run inside the default MAX_RUNTIME is not stopped" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  printf '1\n' >"$FAKE_RCLONE_DIR/sleep-seconds"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+}
+
+@test "a MAX_RUNTIME that is no whole number warns and uses the default" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  printf 'MAX_RUNTIME=soon\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"MAX_RUNTIME in the config file is 'soon', not a whole number. Using 21600."* ]]
+}
