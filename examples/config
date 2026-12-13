@@ -13,6 +13,11 @@
 #MAX_DELETE=50               # abort a run that would delete more than this many files
                              # (override per-run with: cloudsync run <job> --force)
 
+# --- stale jobs --------------------------------------------------------------
+#STALE_HOURS=48              # a job is STALE when its last ok result is older than this many
+                             # hours, or it never succeeded. "cloudsync run all" then exits
+                             # with status 1, so the launcher notifies. 0 = off
+
 # --- log / state housekeeping ------------------------------------------------
 #AUTO_CLEAN=1                # 1 = prune logs automatically after each run/dry, 0 = off
 #LOG_RETENTION_DAYS=30       # delete per-run logs older than this many days

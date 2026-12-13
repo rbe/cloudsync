@@ -14,3 +14,4 @@ Each row is one term that the user and the agents use for one thing. `r-record` 
 | lock | The folder in the state folder that marks a job as running, with the process number of the run. | `cloudsync` |
 | mode | How a job moves files: `copy` adds, `sync` mirrors, and `bisync` goes both ways. | `cloudsync` |
 | safety gate | The check before a real `sync` or `bisync` run that stops an empty source and too many deletions. | `cloudsync` |
+| stale job | A job whose last ok result is older than `STALE_HOURS` hours, or that never succeeded. | `cloudsync` |
