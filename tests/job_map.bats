@@ -21,6 +21,27 @@ setup() {
   [ "$(grep '^copy ' "$CALLS" | head -1 | cut -d' ' -f2)" = "/a" ]
 }
 
+@test "an indented comment is no job for run all, list, and status" {
+  write_jobs '   # old job\tcopy\t/x\t/y' 'one\tcopy\t/a\t/b'
+  run_cloudsync run all
+  [ "$status" -eq 0 ]
+  [ "$(rclone_writes | wc -l | tr -d ' ')" -eq 1 ]
+  [[ "$(rclone_writes)" == "copy /a /b "* ]]
+  run_cloudsync list
+  [[ "$output" != *"old job"* ]]
+  run_cloudsync status
+  [[ "$output" != *"#"* ]]
+}
+
+@test "the last line of the job map is a job also without a newline at its end" {
+  printf 'one\tcopy\t/a\t/b\ntwo\tcopy\t/c\t/d' >"$JOBS"
+  run_cloudsync dry all
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^copy ' "$CALLS")" -eq 2 ]
+  run_cloudsync list
+  [[ "$output" == *"two"* ]]
+}
+
 @test "dry without a job map exits 1 and names the file" {
   rm -f "$JOBS"
   run_cloudsync dry all

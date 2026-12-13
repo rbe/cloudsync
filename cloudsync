@@ -254,18 +254,13 @@ icloud_paths_of() {
 # Print the iCloud paths that the jobs would prefetch, one on each line. It
 # changes nothing. The launcher runs brctl on each path. $1 = job or all.
 cmd_prefetch_paths() {
-  local target="${1:-}" n rc=0
+  local target="${1:-}"
   [ -n "$target" ] || {
     err "prefetch-paths <job|all>"
     return 1
   }
   validate_jobs_file || return 1
-  if [ "$target" = all ]; then
-    for n in $(job_names); do _prefetch_paths_of_job "$n" || rc=1; done
-  else
-    _prefetch_paths_of_job "$target" || rc=1
-  fi
-  return $rc
+  for_target "$target" _prefetch_paths_of_job
 }
 
 _prefetch_paths_of_job() {
@@ -282,12 +277,48 @@ _prefetch_paths_of_job() {
 #   extra = optional rclone flags; may include the pseudo-token @prefetch
 # Lines starting with # and blank lines are ignored.
 # ---------------------------------------------------------------------------
-job_names() {
+# True if a line of the job map is no job: blank, or a comment (optional
+# leading space, then #). Every reader of the job map uses this one rule.
+job_line_is_comment() {
+  local text="${1#"${1%%[![:space:]]*}"}"
+  case "$text" in '' | '#'*) return 0 ;; esac
+  return 1
+}
+
+# Print each job line of the job map (no blank line, no comment), unchanged.
+# Read the columns with: while IFS=$'\t' read -r name mode src dst extra
+job_rows() {
+  local line
   [ -f "$JOBS_FILE" ] || return 0
-  while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
-    printf '%s\n' "$name"
+  while IFS= read -r line || [ -n "$line" ]; do
+    job_line_is_comment "$line" || printf '%s\n' "$line"
   done <"$JOBS_FILE"
+}
+
+job_names() {
+  local name rest
+  while IFS=$'\t' read -r name rest; do
+    printf '%s\n' "$name"
+  done < <(job_rows)
+}
+
+# Call "$2" with each job name and the other arguments, for one job or all.
+# Every job runs, also after a failure. Returns 1 if one call failed. The
+# names are read first, so a job that reads standard input (rclone asking for
+# a config password) cannot eat the names of the next jobs.
+for_target() {
+  local target="$1" fn="$2" name rc=0
+  local -a names=()
+  shift 2
+  if [ "$target" != all ]; then
+    "$fn" "$target" "$@"
+    return
+  fi
+  while IFS= read -r name; do names+=("$name"); done < <(job_names)
+  for name in ${names[@]+"${names[@]}"}; do
+    "$fn" "$name" "$@" || rc=1
+  done
+  return $rc
 }
 
 # Parse the jobs.tsv extra column. Sets EXTRA_ARGS (array) and DO_PREFETCH (0/1).
@@ -313,13 +344,12 @@ parse_extra() {
 
 # Look up one job; sets globals J_MODE J_SRC J_DST J_EXTRA. Returns 1 if absent.
 load_job() {
-  local want="$1"
+  local want="$1" name mode src dst extra
   [ -f "$JOBS_FILE" ] || {
     err "No job map: $JOBS_FILE"
     return 1
   }
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
     if [ "$name" = "$want" ]; then
       J_MODE="$mode"
       J_SRC="$src"
@@ -327,15 +357,9 @@ load_job() {
       J_EXTRA="$extra"
       return 0
     fi
-  done <"$JOBS_FILE"
+  done < <(job_rows)
   err "Unknown job: $want"
   return 1
-}
-
-# True if the jobs.tsv line is blank or a comment (optional leading space, then #).
-_jobs_skip_line() {
-  case "$1" in '' | '#'*) return 0 ;; esac
-  printf '%s' "$1" | grep -qE '^[[:space:]]*(#|$)'
 }
 
 _is_placeholder_remote() {
@@ -356,7 +380,7 @@ validate_jobs_file() {
   }
   while IFS= read -r line || [ -n "$line" ]; do
     lineno=$((lineno + 1))
-    _jobs_skip_line "$line" && continue
+    job_line_is_comment "$line" && continue
     case "$line" in
     *$'\t'*) ;;
     *)
@@ -459,9 +483,9 @@ preflight_guard() {
 # Run a single job.  $1=name  $2=dryrun(0/1)  $3=resync(0/1, bisync only)
 # ---------------------------------------------------------------------------
 # Lock wrapper around _do_job so a scheduled run can't collide with a manual one.
+# The caller checks the job map first (run_set, cmd_resync), once per command.
 run_job() {
   local name="$1" dry="${2:-0}" resync="${3:-0}"
-  validate_jobs_file || return 1
   local lock="$LOCK_DIR/$name.lock"
   if ! mkdir "$lock" 2>/dev/null; then
     # Lock exists — is the owning process still alive? If not, it's stale
@@ -603,15 +627,17 @@ _do_job() {
 
 run_set() {
   # $1 = job name or 'all'  ; $2 = dryrun(0/1)
-  local target="$1" dry="$2" rc=0 n
+  local target="$1" dry="$2" rc=0
   validate_jobs_file || return 1
-  if [ "$target" = all ]; then
-    for n in $(job_names); do run_job "$n" "$dry" 0 || rc=1; done
-  else
-    run_job "$target" "$dry" 0 || rc=1
-  fi
+  for_target "$target" run_job "$dry" 0 || rc=1
   [ "$AUTO_CLEAN" = 1 ] && prune_state "$LOG_RETENTION_DAYS" 0
   return $rc
+}
+
+# Rebuild the bisync baseline of one job.
+cmd_resync() {
+  validate_jobs_file || return 1
+  run_job "$1" 0 1
 }
 
 # ---------------------------------------------------------------------------
@@ -624,10 +650,10 @@ list_jobs() {
   }
   printf '%-16s %-7s %s\n' NAME MODE 'SOURCE  ->  DEST'
   printf '%-16s %-7s %s\n' ---------------- ------- ------------------------------
+  local name mode src dst extra
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
     printf '%-16s %-7s %s  ->  %s\n' "$name" "$mode" "$src" "$dst"
-  done <"$JOBS_FILE"
+  done < <(job_rows)
 }
 
 # Router for read-only listings:  list [jobs|backups|icloud-apps]  (default jobs)
@@ -656,13 +682,12 @@ cmd_menu() {
     return 0
   fi
   need_rclone || return 1
-  local rows sel name action
+  local rows sel name mode src dst extra action
   rows="$({
     printf 'all\tALL\trun every job\n'
     while IFS=$'\t' read -r name mode src dst extra; do
-      case "$name" in '' | \#*) continue ;; esac
       printf '%s\t%s\t%s -> %s\n' "$name" "$mode" "$src" "$dst"
-    done <"$JOBS_FILE"
+    done < <(job_rows)
   })"
   sel="$(printf '%s\n' "$rows" | fzf --with-nth=1,2,3 --delimiter='\t' \
     --header='Pick a sync job (ESC to cancel)' --height=40% --reverse)" || return 0
@@ -678,7 +703,7 @@ cmd_menu() {
       err "resync one bisync job at a time"
       return 1
     }
-    run_job "$name" 0 1
+    cmd_resync "$name"
     ;;
   esac
 }
@@ -778,10 +803,9 @@ _doctor_jobs() {
   [ -f "$JOBS_FILE" ] || return 0
   validate_jobs_file || rc=1
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
     n=$((n + 1))
     _doctor_job "$name" "$mode" "$src" "$dst" || rc=1
-  done <"$JOBS_FILE"
+  done < <(job_rows)
   if [ "$n" -eq 0 ]; then
     info "  jobs      none active (uncomment a line in the job map)"
   fi
@@ -911,12 +935,7 @@ cmd_verify() {
     err "verify <job|all> [--deep]"
     return 1
   }
-  if [ "$target" = all ]; then
-    local rc=0 n
-    for n in $(job_names); do verify_job "$n" "$deep" || rc=1; done
-    return $rc
-  fi
-  verify_job "$target" "$deep"
+  for_target "$target" verify_job "$deep"
 }
 
 # ---------------------------------------------------------------------------
@@ -1005,20 +1024,11 @@ clean_logs() {
 # Unique backup bases across all jobs' destinations (newline-separated; bases may
 # contain spaces, e.g. "Ralfs OneDrive:.cloudsync-backups", so never word-split).
 backups_bases() {
-  local name mode src dst extra base seen=""
-  [ -f "$JOBS_FILE" ] || return 0
+  local name mode src dst extra
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
-    base="$(backup_base_for_dest "$(resolve_path "$dst")")"
-    case "
-$seen" in *"
-$base"*) ;; *)
-      seen="$seen
-$base"
-      printf '%s\n' "$base"
-      ;;
-    esac
-  done <"$JOBS_FILE"
+    backup_base_for_dest "$(resolve_path "$dst")"
+    printf '\n'
+  done < <(job_rows) | awk '!seen[$0]++'
 }
 
 # Emit every snapshot as:  base <TAB> job <TAB> timestamp
@@ -1243,7 +1253,7 @@ main() {
       err "resync <job>"
       exit 1
     }
-    run_job "$1" 0 1
+    cmd_resync "$1"
     ;;
   verify) cmd_verify "$@" ;;
   status) cmd_status ;;
