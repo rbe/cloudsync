@@ -12,6 +12,8 @@
 #   log-lines        the text that a real run writes to its --log-file
 #   exit-code        the exit status of a real run (default 0)
 #   lsf-<path>       the output of `rclone lsf`, with / and : in the path as _
+#   lsjson-<path>    the output of `rclone lsjson`, with / and : in the path as _
+#   purge-exit-code  the exit status of `rclone purge` (default 0)
 set -u
 
 dir="${FAKE_RCLONE_DIR:?}"
@@ -48,12 +50,12 @@ version)
 listremotes)
   answer remotes
   ;;
-size)
-  if [ -f "$dir/empty-paths" ] && grep -Fxq -- "$path" "$dir/empty-paths"; then
-    echo '{"count":0,"bytes":0}'
-  else
-    echo '{"count":5,"bytes":10}'
-  fi
+lsjson)
+  last="${*: -1}"
+  answer "lsjson-$(printf '%s' "$last" | tr '/:' '__')"
+  ;;
+purge)
+  if [ -f "$dir/purge-exit-code" ]; then exit "$(cat "$dir/purge-exit-code")"; fi
   ;;
 lsf)
   case " $* " in

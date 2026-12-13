@@ -234,6 +234,61 @@ setup() {
   [[ "$output" == *"photos"*"20260101-000000"*"Nx:.cloudsync-backups/photos/20260101-000000"* ]]
 }
 
+@test "list backups sums the sizes of each snapshot from one listing of the base" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20260101-000000/\n20260102-000000/\n20260103-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  {
+    printf '[\n'
+    printf '{"Path":"photos/20260101-000000/a","Name":"a","Size":1500,"IsDir":false},\n'
+    printf '{"Path":"photos/20260101-000000/sub/b \\"q\\".txt","Name":"b","Size":3000000,"IsDir":false},\n'
+    printf '{"Path":"photos/20260102-000000/c","Name":"c","Size":12,"IsDir":false}\n'
+    printf ']\n'
+  } >"$FAKE_RCLONE_DIR/lsjson-Nx_.cloudsync-backups"
+  run_cloudsync list backups
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ 20260101-000000\ +[0-9]+d\ +2.862\ MiB ]]
+  [[ "$output" =~ 20260102-000000\ +[0-9]+d\ +12\ B ]]
+  [[ "$output" =~ 20260103-000000\ +[0-9]+d\ +0\ B ]]
+  [ "$(grep -c '^lsjson -R --files-only' "$CALLS")" -eq 1 ]
+  ! grep -q '^size ' "$CALLS"
+}
+
+@test "clean backups --keep keeps the newest snapshots of each job from the one listing" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos' 'docs\tsync\t/d\tNx:Docs'
+  printf 'photos/\ndocs/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20260101-000000/\n20260103-000000/\n20260102-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  printf '20250101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_docs"
+  run_cloudsync clean backups --keep 2
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^purge ' "$CALLS")" -eq 1 ]
+  grep -qx 'purge Nx:.cloudsync-backups/photos/20260101-000000' "$CALLS"
+  [ "$(grep -c '^lsf --dirs-only Nx:.cloudsync-backups/photos' "$CALLS")" -eq 1 ]
+}
+
+@test "clean backups with a --keep or --days that is no number purges nothing and exits 1" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20200101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  run_cloudsync clean backups --keep two
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--keep needs a whole number"* ]]
+  run_cloudsync clean backups --days ninety
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--days needs a whole number"* ]]
+  ! grep -q '^purge ' "$CALLS"
+}
+
+@test "clean backups exits 1 and names the snapshot when a purge fails" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20200101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  printf '1\n' >"$FAKE_RCLONE_DIR/purge-exit-code"
+  run_cloudsync clean backups --days 30
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"purge failed: Nx:.cloudsync-backups/photos/20200101-000000"* ]]
+}
+
 @test "list backups says so when there is none" {
   write_jobs 'photos\tsync\t/src\tNx:Photos'
   run_cloudsync list backups

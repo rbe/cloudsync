@@ -1113,22 +1113,51 @@ backup_ts_epoch() {
   esac
 }
 
+# The size of each snapshot of one backup base, from one recursive listing:
+# base <TAB> job <TAB> timestamp <TAB> size. Fails when rclone fails.
+backup_sizes() {
+  rclone lsjson -R --files-only --no-modtime --no-mimetype "$1" 2>/dev/null |
+    awk -v base="$1" '
+      function human(bytes, units, i) {
+        split("KiB MiB GiB TiB PiB", units, " ")
+        if (bytes < 1024) return bytes " B"
+        for (i = 0; bytes >= 1024 && i < 5; i++) bytes /= 1024
+        return sprintf("%.3f %s", bytes, units[i])
+      }
+      match($0, /"Path":"[^"]*/) {
+        if (split(substr($0, RSTART + 8, RLENGTH - 8), part, "/") < 3) next
+        key = part[1] "\t" part[2]
+        if (!(key in sum)) sum[key] = 0
+        if (match($0, /"Size":[0-9]+/)) sum[key] += substr($0, RSTART + 7, RLENGTH - 7)
+      }
+      END { for (key in sum) print base "\t" key "\t" human(sum[key]) }'
+}
+
 backups_list() {
   need_rclone || return 1
-  local rows
+  local rows sizes="" listed="" base_sizes base now
   rows="$(backups_enumerate)"
   if [ -z "$rows" ]; then
     info "No backup snapshots found for any job's destination."
     return 0
   fi
-  local now
+  # One listing for each base, not one rclone call for each snapshot. A base
+  # that rclone cannot list shows the size ?, and a snapshot with no file 0 B.
+  while IFS= read -r base; do
+    base_sizes="$(backup_sizes "$base")" || continue
+    sizes="$sizes$base_sizes
+"
+    listed="$listed$base
+"
+  done < <(printf '%s\n' "$rows" | cut -f1 | awk '!seen[$0]++')
   now="$(date +%s)"
   printf '%-20s %-17s %5s %10s   %s\n' JOB SNAPSHOT AGE SIZE LOCATION
   printf '%s\n' "$rows" | while IFS=$'\t' read -r base job ts; do
     local e age size
     e="$(backup_ts_epoch "$ts")"
     if [ -n "$e" ]; then age="$(((now - e) / 86400))d"; else age="?"; fi
-    size="$(rclone size "$base/$job/$ts" 2>/dev/null | awk '/Total size/{print $3" "$4}')"
+    size="$(printf '%s' "$sizes" | awk -F '\t' -v b="$base" -v j="$job" -v t="$ts" '$1 == b && $2 == j && $3 == t { print $4 }')"
+    if [ -z "$size" ] && printf '%s' "$listed" | grep -Fxq -- "$base"; then size="0 B"; fi
     printf '%-20s %-17s %5s %10s   %s\n' "$job" "$ts" "$age" "${size:-?}" "$base/$job/$ts"
   done
 }
@@ -1157,43 +1186,67 @@ backups_clean() {
     shift
   done
 
-  local dlabel=""
+  case "$days" in '' | *[!0-9]*)
+    err "backups clean: --days needs a whole number of days, not '$days'"
+    return 1
+    ;;
+  esac
+  case "$keep" in *[!0-9]*)
+    err "backups clean: --keep needs a whole number of snapshots, not '$keep'"
+    return 1
+    ;;
+  esac
+
+  local dlabel="" rc=0 base job ts prev="" i=0 e now
   [ "$dry" = 1 ] && dlabel=" (dry-run)"
   if [ "$dry" = 1 ]; then
     purge() { printf '  would purge: %s\n' "$1" >&2; }
-  else purge() { rclone purge "$1" 2>/dev/null && printf '  purged: %s\n' "$1" >&2; }; fi
+  else
+    purge() {
+      if rclone purge "$1"; then
+        printf '  purged: %s\n' "$1" >&2
+      else
+        err "  purge failed: $1"
+        return 1
+      fi
+    }
+  fi
 
   if [ -n "$keep" ]; then
-    # Keep the newest K snapshots per job, purge the rest.
+    # Keep the newest K snapshots per job, purge the rest. The snapshots come
+    # sorted by base and job, newest first, from the one listing of
+    # backups_enumerate.
     info "backups clean: keeping newest $keep snapshot(s) per job${dlabel}"
-    backups_enumerate | cut -f1,2 | sort -u | while IFS=$'\t' read -r base job; do
-      local i=0 ts
-      rclone lsf --dirs-only "$base/$job" 2>/dev/null | sed 's:/$::' | sort -r | while read -r ts; do
-        [ -n "$ts" ] || continue
-        i=$((i + 1))
-        [ "$i" -le "$keep" ] && continue
-        purge "$base/$job/$ts"
-      done
-    done
+    while IFS=$'\t' read -r base job ts; do
+      if [ "$base"$'\t'"$job" != "$prev" ]; then
+        prev="$base"$'\t'"$job"
+        i=0
+      fi
+      i=$((i + 1))
+      [ "$i" -le "$keep" ] && continue
+      purge "$base/$job/$ts" || rc=1
+    done < <(backups_enumerate | sort -t $'\t' -k1,1 -k2,2 -k3,3r)
   else
     # Purge snapshots older than N days (timestamp parsed from the dir name).
     info "backups clean: purging snapshots older than ${days} day(s)${dlabel}"
-    local now
     now="$(date +%s)"
-    backups_enumerate | while IFS=$'\t' read -r base job ts; do
-      local e age
+    while IFS=$'\t' read -r base job ts; do
       e="$(backup_ts_epoch "$ts")"
       [ -n "$e" ] || continue
-      age="$(((now - e) / 86400))"
-      [ "$age" -ge "$days" ] && purge "$base/$job/$ts"
-    done
+      [ $(((now - e) / 86400)) -ge "$days" ] && { purge "$base/$job/$ts" || rc=1; }
+    done < <(backups_enumerate)
   fi
 
-  # Tidy now-empty job/base folders (skip in dry-run).
+  # Tidy now-empty job/base folders (skip in dry-run). A base that does not
+  # exist yet has nothing to tidy, so a failure here is not an error.
   if [ "$dry" = 0 ]; then
     while IFS= read -r base; do
       [ -n "$base" ] && rclone rmdirs "$base" --leave-root 2>/dev/null
     done < <(backups_bases)
+  fi
+  if [ "$rc" -ne 0 ]; then
+    err "backups clean: one or more snapshots were not purged."
+    return 1
   fi
   ok "backups clean done."
 }
