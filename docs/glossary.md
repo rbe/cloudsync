@@ -13,5 +13,6 @@ Each row is one term that the user and the agents use for one thing. `r-record` 
 | launcher | The POSIX `sh` script that `make install` writes to `~/.local/bin/cloudsync`. It runs the image with Podman and does the macOS steps on the host. | `launcher.sh` |
 | lock | The folder in the state folder that marks a job as running, with the process number of the run. | `cloudsync` |
 | mode | How a job moves files: `copy` adds, `sync` mirrors, and `bisync` goes both ways. | `cloudsync` |
+| Podman machine | The virtual machine in which Podman runs containers on macOS. The launcher starts it when it is stopped. | `launcher.sh` |
 | safety gate | The check before a real `sync` or `bisync` run that stops an empty source and too many deletions. | `cloudsync` |
 | stale job | A job whose last ok result is older than `STALE_HOURS` hours, or that never succeeded. | `cloudsync` |

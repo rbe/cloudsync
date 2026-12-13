@@ -39,15 +39,22 @@ stale_note() {
   printf ' Stale jobs: %s.' "$(sed 's/["\\]//g' "$state_dir/stale-jobs" | tr '\n' ' ' | sed 's/ *$//')"
 }
 
+# The value of a name in the config file, or $2 when the file has none. The
+# config file is sourced as bash by the script, and the launcher reads only the
+# simple form NAME=value (quotes allowed), the last line that sets it.
+config_value() {
+  value=""
+  if [ -f "$config_dir/config" ]; then
+    value="$(sed -n "s/^$1=[\"']*\([A-Za-z0-9_.-]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
+  fi
+  printf '%s' "${value:-$2}"
+}
+
 # A macOS notification after a failed run. NOTIFY in the config file is
 # auto (only when no terminal shows the output), always, or never.
 notify_failure() {
   command -v osascript >/dev/null 2>&1 || return 0
-  mode=auto
-  if [ -f "$config_dir/config" ]; then
-    value="$(sed -n "s/^NOTIFY=[\"']*\([a-z]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
-    [ -z "$value" ] || mode="$value"
-  fi
+  mode="$(config_value NOTIFY auto)"
   case "$mode" in
   never) return 0 ;;
   always) ;;
@@ -70,6 +77,28 @@ stop_before_image() {
 if ! command -v podman >/dev/null 2>&1; then
   stop_before_image "${1:-}" "podman is not installed or not in PATH. Install Podman first." 127
 fi
+
+# On macOS Podman runs in a virtual machine, and the machine is stopped after a
+# restart. Then every Podman command fails, which looks like a missing image.
+# podman info tells whether Podman reaches its engine. If it does not, the
+# launcher starts the machine once, unless PODMAN_MACHINE_START is 0 in the
+# config file, and stops with the real cause when the machine stays down.
+podman_reachable() {
+  podman info >/dev/null 2>&1
+}
+
+ensure_podman_machine() {
+  [ "$(uname -s)" = Darwin ] || return 0
+  ! podman_reachable || return 0
+  if [ "$(config_value PODMAN_MACHINE_START 1)" != 0 ]; then
+    printf '%s\n' "$name: the Podman machine is not running. Starting it with: podman machine start" >&2
+    podman machine start >&2 </dev/null || true
+    ! podman_reachable || return 0
+  fi
+  stop_before_image "${1:-}" "the Podman machine is not running. Start it with: podman machine start" 1
+}
+
+ensure_podman_machine "${1:-}"
 
 image="$(printenv @IMAGE_VAR@ || true)"
 if [ -z "$image" ]; then
