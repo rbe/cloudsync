@@ -213,7 +213,7 @@ resolve_path() {
   iCloudAll/*) printf '%s/%s' "$ICLOUD_MOBILE" "${1#iCloudAll/}" ;;
   iCloudDocs) printf '%s' "$ICLOUD_ROOT" ;;
   iCloudDocs/*) printf '%s/%s' "$ICLOUD_ROOT" "${1#iCloudDocs/}" ;;
-  "~/"*) printf '%s/%s' "$HOME" "${1#~/}" ;;
+  "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
   *) printf '%s' "$1" ;;
   esac
 }

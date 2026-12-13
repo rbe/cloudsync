@@ -13,6 +13,13 @@ setup() {
   grep -q '^copy /src /dst .*--dry-run' "$CALLS"
 }
 
+@test "a job path that starts with ~/ resolves to the home folder" {
+  write_jobs 'photos\tcopy\t~/in\t~/out'
+  run_cloudsync dry photos
+  [ "$status" -eq 0 ]
+  grep -q "^copy $HOME/in $HOME/out " "$CALLS"
+}
+
 @test "dry all runs every job in file order" {
   write_jobs 'one\tcopy\t/a\t/b' 'two\tcopy\t/c\t/d'
   run_cloudsync dry all
