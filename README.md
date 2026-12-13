@@ -132,7 +132,8 @@ Sync backups on the destination are **not** auto-pruned (`cloudsync clean backup
 | Sync backups | `<dest>/.cloudsync-backups/<job>/<timestamp>/` |
 | Bisync listings | `~/.local/state/cloudsync/bisync/` |
 
-Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The agent needs a running Podman machine. If the machine is stopped, for example after a restart, the launcher runs `podman machine start` once before it runs the image, unless `PODMAN_MACHINE_START=0` is in the config file (default 1). If the machine stays down, the launcher stops with a message that names the stopped machine. After a failed run with no terminal, the launcher shows a macOS notification, unless `NOTIFY=never` is in the config file.
+**Stale jobs.** A job is STALE when its last ok result is older than `STALE_HOURS` hours (default 48, `0` turns the check off), or when it never succeeded. `cloudsync status` marks such a job. A job that is commented out in the job map is not checked. At the end of a real `cloudsync run all`, cloudsync prints one error line for each stale job and exits with status 1, so the launcher notification fires. A dry run and the run of one job do not check. cloudsync keeps the time of the last ok result of each job in `~/.local/state/cloudsync/last-ok/` and the names of the stale jobs in `~/.local/state/cloudsync/stale-jobs`.
+Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The agent needs a running Podman machine. If the machine is stopped, for example after a restart, the launcher runs `podman machine start` once before it runs the image, unless `PODMAN_MACHINE_START=0` is in the config file (default 1). If the machine stays down, the launcher stops with a message that names the stopped machine. After a failed run with no terminal, the launcher shows a macOS notification, unless `NOTIFY=never` is in the config file. After a failed `run all` the notification also names the stale jobs.
 
 ## Development
 

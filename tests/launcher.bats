@@ -324,6 +324,28 @@ run_launcher() {
   [[ "$path_line" == *":/opt/podman/bin:"* ]]
 }
 
+@test "the notification of a failed run all names the stale jobs" {
+  fake_tool osascript "$FAKES"
+  printf '1\n' >"$BATS_TEST_TMPDIR/podman-exit"
+  mkdir -p "$CLOUDSYNC_STATE_DIR"
+  printf 'photos\nmusic "x"\n' >"$CLOUDSYNC_STATE_DIR/stale-jobs"
+  run_launcher run all
+  [ "$status" -eq 1 ]
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 1. Stale jobs: photos music x. See: cloudsync logs"* ]]
+}
+
+@test "the notification of a failed run of one job or with no stale job has no stale text" {
+  fake_tool osascript "$FAKES"
+  printf '1\n' >"$BATS_TEST_TMPDIR/podman-exit"
+  mkdir -p "$CLOUDSYNC_STATE_DIR"
+  printf 'photos\n' >"$CLOUDSYNC_STATE_DIR/stale-jobs"
+  run_launcher run music
+  : >"$CLOUDSYNC_STATE_DIR/stale-jobs"
+  run_launcher run all
+  [ "$(grep -c 'Stale' "$TOOLS_LOG")" -eq 0 ]
+  [ "$(grep -c '^osascript' "$TOOLS_LOG")" -eq 2 ]
+}
+
 # A podman for a Mac: `info` succeeds only after the file machine-running
 # exists. `machine start` creates that file, unless the file machine-wont-start
 # exists. Every other call is one line in $TOOLS_LOG.
