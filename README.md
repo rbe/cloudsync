@@ -62,7 +62,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### What the image sees
 
-The launcher mounts each of these Mac folders at the same path in the image, and sets `HOME` to your home folder: `~/Library/Mobile Documents`, the config folder, the state folder, the log folder, `~/.config/rclone`, and `~/.cache/rclone`. A job path outside these folders, such as `~/Pictures`, is not visible. List more Mac paths, one on each line, in `~/.config/cloudsync/mounts`. The launcher mounts each existing path read-write.
+The launcher mounts each of these Mac folders at the same path in the image, and sets `HOME` to your home folder: `~/Library/Mobile Documents`, the config folder, the state folder, the log folder, `~/.config/rclone`, and `~/.cache/rclone`. A job path outside these folders, such as `~/Pictures`, is not visible. List more Mac paths, one on each line, in `~/.config/cloudsync/mounts`. The launcher mounts each existing path read-write. A job whose local source or destination is outside the mounted folders stops before rclone starts, and `cloudsync doctor` names it. A file that the extra flags name, such as a `--filter-from` file, must also be in a mounted folder; cloudsync does not check that.
 
 cloudsync keeps the bisync listings in the state folder, `~/.local/state/cloudsync/bisync`, and passes that folder to `rclone bisync --workdir`. An older image let rclone keep them in `~/.cache/rclone/bisync`. If the state folder has no listing of a job and that folder has one, the next `run` or `dry` copies it once and leaves the old file. A scheduled run then needs no `resync`. The old native script kept the listings in `~/Library/Caches/rclone/bisync`, which the image does not see: run `cloudsync resync <job>` once for each such bisync job.
 

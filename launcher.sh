@@ -59,27 +59,38 @@ fi
 tty=-i
 if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
 
+# The host folders that the image sees, one on each line: the folders of
+# cloudsync and rclone, iCloud, and each existing path of the file mounts.
+mounted_folders() {
+  printf '%s\n' "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
+  if [ -d "$icloud_dir" ]; then printf '%s\n' "$icloud_dir"; fi
+  if [ -f "$config_dir/mounts" ]; then
+    while IFS= read -r extra || [ -n "$extra" ]; do
+      case "$extra" in '' | '#'*) continue ;; esac
+      if [ -e "$extra" ]; then printf '%s\n' "$extra"; fi
+    done <"$config_dir/mounts"
+  fi
+}
+
 # Run the image. $1 is the entrypoint ("" keeps the entrypoint of the image).
 # The other arguments go to the image. Podman options are put in front of the
-# image name, one after the other.
+# image name, one after the other. Each folder is mounted at its own path, and
+# CLOUDSYNC_MOUNTS names them, so the script stops a job whose local path the
+# image does not see.
 run_container() {
   entry="$1"
   shift
   set -- "$image" "$@"
   [ -z "$entry" ] || set -- --entrypoint "$entry" "$@"
   [ -z "${publish_auth_port:-}" ] || set -- -p "127.0.0.1:$rclone_auth_port:$rclone_auth_port" "$@"
-  if [ -f "$config_dir/mounts" ]; then
-    while IFS= read -r extra || [ -n "$extra" ]; do
-      case "$extra" in '' | '#'*) continue ;; esac
-      if [ -e "$extra" ]; then set -- -v "$extra:$extra" "$@"; fi
-    done <"$config_dir/mounts"
-  fi
-  if [ -d "$icloud_dir" ]; then set -- -v "$icloud_dir:$icloud_dir" "$@"; fi
+  folders="$(mounted_folders)"
+  while IFS= read -r folder; do
+    set -- -v "$folder:$folder" "$@"
+  done <<EOF
+$folders
+EOF
   set -- \
-    -v "$config_dir:$config_dir" -v "$state_dir:$state_dir" -v "$log_dir:$log_dir" \
-    -v "$rclone_config_dir:$rclone_config_dir" -v "$rclone_cache_dir:$rclone_cache_dir" "$@"
-  set -- \
-    -e "HOME=$HOME" \
+    -e "HOME=$HOME" -e "CLOUDSYNC_MOUNTS=$folders" \
     -e "CLOUDSYNC_CONFIG_DIR=$config_dir" -e "CLOUDSYNC_STATE_DIR=$state_dir" -e "CLOUDSYNC_LOG_DIR=$log_dir" \
     -e XDG_CONFIG_HOME -e XDG_STATE_HOME -e XDG_CACHE_HOME -e TZ "$@"
   podman run --rm "$tty" --pid=host --security-opt label=disable @LAUNCH_ARGS@ "$@"

@@ -243,6 +243,39 @@ backup_dir_for() {
   printf '%s/%s/%s' "$(backup_base_for_dest "$2")" "$1" "$(TS)"
 }
 
+# True if a local path is in a host folder that the launcher mounted. The
+# launcher names those folders in CLOUDSYNC_MOUNTS, one on each line. A path
+# outside them lives only in the container, so rclone would read nothing
+# there, or write into a folder that is gone when the container ends. Without
+# CLOUDSYNC_MOUNTS (a run without the launcher) there is no list to check.
+local_path_mounted() {
+  local path="$1" folder
+  [ -n "${CLOUDSYNC_MOUNTS:-}" ] || return 0
+  while IFS= read -r folder; do
+    [ "$folder" = / ] && return 0
+    folder="${folder%/}"
+    [ -n "$folder" ] || continue
+    case "$path" in "$folder" | "$folder"/*) return 0 ;; esac
+  done <<EOF
+$CLOUDSYNC_MOUNTS
+EOF
+  return 1
+}
+
+# True if each local side of a job is in a mounted folder. Names each other one.
+# $1=name $2=src $3=dst (resolved)
+job_paths_mounted() {
+  local name="$1" side rc=0
+  for side in "$2" "$3"; do
+    is_remote "$side" && continue
+    local_path_mounted "$side" && continue
+    err "[$name] ABORT: '$side' is not in a folder that the launcher mounts into the image."
+    err "          Add the folder to $CONFIG_DIR/mounts, one path on each line."
+    rc=1
+  done
+  return $rc
+}
+
 # Print the local iCloud paths among the arguments, one on each line.
 icloud_paths_of() {
   local p
@@ -531,6 +564,11 @@ _do_job() {
   dst="$(resolve_path "$J_DST")"
   parse_extra "$J_EXTRA"
 
+  # Not part of the safety gate: --force cannot make a missing mount safe.
+  if ! job_paths_mounted "$name" "$src" "$dst"; then
+    [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "path not mounted"
+    return 1
+  fi
   if [ "$J_MODE" = bisync ] && [ "$resync" != 1 ] && ! bisync_ready "$name" "$src" "$dst"; then
     [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "no bisync baseline"
     return 1
@@ -817,6 +855,7 @@ _doctor_job() {
   fi
   rsrc="$(resolve_path "$src")"
   rdst="$(resolve_path "$dst")"
+  job_paths_mounted "$name" "$rsrc" "$rdst" || rc=1
   for side in "$rsrc" "$rdst"; do
     is_remote "$side" || continue
     rname="${side%%:*}"

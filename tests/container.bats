@@ -139,3 +139,29 @@ setup() {
   [ "$(ls "$FAKE_BIN" | sort | tr '\n' ' ')" = "brctl curl editor fzf launchctl osascript rclone " ]
   [ ! -e "$HOME/.local/bin" ]
 }
+
+@test "a job with a local path outside the mounted folders stops, also with --force, and runs no rclone" {
+  write_jobs 'photos\tcopy\t/srv/in\t/Volumes/Backup/photos'
+  export CLOUDSYNC_MOUNTS="$CLOUDSYNC_CONFIG_DIR
+/srv/in/
+/Volumes/Back"
+  run_cloudsync run photos --force
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ABORT: '/Volumes/Backup/photos' is not in a folder that the launcher mounts"* ]]
+  [[ "$output" == *"$CLOUDSYNC_CONFIG_DIR/mounts"* ]]
+  [[ "$output" != *"'/srv/in' is not"* ]]
+  [ ! -s "$CALLS" ]
+  [ "$(cut -f4 "$CLOUDSYNC_STATE_DIR/status/photos")" = aborted ]
+  run_cloudsync doctor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"'/Volumes/Backup/photos' is not in a folder"* ]]
+}
+
+@test "a job whose local paths are in mounted folders runs" {
+  write_jobs 'photos\tcopy\t/srv/in\t/Volumes/Backup/photos' 'cloud\tcopy\tNx:a\tNx:b'
+  export CLOUDSYNC_MOUNTS="/srv
+/Volumes/Backup"
+  run_cloudsync run all
+  [ "$status" -eq 0 ]
+  [ "$(rclone_writes | wc -l | tr -d ' ')" -eq 2 ]
+}

@@ -31,11 +31,12 @@ setup() {
 
 # podman: `image exists` succeeds. `run ... prefetch-paths` prints the file
 # prefetch-answer. Any other `run` exits with the number in the file podman-exit.
+# The call is one line in $TOOLS_LOG: a newline in an argument becomes |.
 write_fake_podman() {
   cat >"$FAKES/podman" <<FAKE
 #!/bin/sh
 if [ "\$1 \$2" = "image exists" ]; then exit 0; fi
-printf '%s\n' "podman \$*" >>"$TOOLS_LOG"
+printf '%s\n' "podman \$*" | tr '\n' '|' | sed 's/|\$/\n/' >>"$TOOLS_LOG"
 case " \$* " in
 *" prefetch-paths "*) cat "$BATS_TEST_TMPDIR/prefetch-answer" 2>/dev/null; exit 0 ;;
 esac
@@ -67,6 +68,15 @@ run_launcher() {
   [[ "$call" == *"-v $HOME/.cache/rclone:$HOME/.cache/rclone "* ]]
   [[ "$call" == *"-e HOME=$HOME "* ]]
   [[ "$call" == *" localhost/cloudsync:local status" ]]
+}
+
+@test "the launcher names each mounted folder in CLOUDSYNC_MOUNTS" {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR" "$BATS_TEST_TMPDIR/pictures"
+  printf '%s\n%s\n' "$BATS_TEST_TMPDIR/pictures" "$BATS_TEST_TMPDIR/missing" >"$CLOUDSYNC_CONFIG_DIR/mounts"
+  run_launcher status
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"-e CLOUDSYNC_MOUNTS=$CLOUDSYNC_CONFIG_DIR|$CLOUDSYNC_STATE_DIR|$CLOUDSYNC_LOG_DIR|$HOME/.config/rclone|$HOME/.cache/rclone|$ICLOUD|$BATS_TEST_TMPDIR/pictures "* ]]
+  [[ "$call" != *"missing"* ]]
 }
 
 @test "the launcher creates the missing folders" {
