@@ -58,7 +58,7 @@ export PATH="$HOME/.local/bin:$PATH"
 5. **Preview:** `cloudsync dry <job|all>`
 6. **Run:** `cloudsync run <job|all>`
 
-`cloudsync help` lists every command. The rules of the tool are the ADRs in [docs/adr/](docs/adr/), and open work is [docs/ROADMAP.md](docs/ROADMAP.md).
+`cloudsync help` lists every command. The rules of the tool are the ADRs in [docs/adr/](docs/adr/), and open work is one file for each row in `docs/roadmap/`. `make roadmap` prints the rows.
 
 ### What the image sees
 
