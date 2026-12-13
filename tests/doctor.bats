@@ -27,6 +27,14 @@ setup() {
   [[ "$output" == *"remote Nx: configured"* ]]
 }
 
+@test "doctor asks rclone for the remotes once, for any number of jobs" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos' 'docs\tcopy\tFilen:Docs\tNx:Docs' 'music\tcopy\t/m\tFilen:Music'
+  run_cloudsync doctor
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^listremotes' "$CALLS")" -eq 1 ]
+  [ "$(grep -c 'remote .*: configured' <<<"$output")" -eq 4 ]
+}
+
 @test "doctor fails for a remote that rclone does not list" {
   write_jobs 'photos\tsync\t/src\tGone:Photos'
   run_cloudsync doctor

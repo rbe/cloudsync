@@ -791,8 +791,12 @@ migrate_bisync_listings() {
   info "[$name] copied the bisync listings from $(bisync_old_workdir) to $(bisync_workdir)"
 }
 
+# The output of `rclone listremotes`, read once for each doctor run.
+RCLONE_REMOTES=""
+
+# True if the rclone config has the remote $1. _doctor_jobs fills RCLONE_REMOTES.
 _remote_listed() {
-  rclone listremotes 2>/dev/null | grep -Fxq "${1}:"
+  printf '%s\n' "$RCLONE_REMOTES" | grep -Fxq -- "${1}:"
 }
 
 # Check one jobs.tsv row. $1=name $2=mode $3=src $4=dst
@@ -855,6 +859,7 @@ _doctor_jobs() {
   local name mode src dst extra n=0 rc=0
   [ -f "$JOBS_FILE" ] || return 0
   validate_jobs_file || rc=1
+  RCLONE_REMOTES="$(rclone listremotes 2>/dev/null)"
   while IFS=$'\t' read -r name mode src dst extra; do
     n=$((n + 1))
     _doctor_job "$name" "$mode" "$src" "$dst" || rc=1
