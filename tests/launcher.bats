@@ -323,3 +323,81 @@ run_launcher() {
   [[ "$path_line" == *"<string>$FAKES:"* ]]
   [[ "$path_line" == *":/opt/podman/bin:"* ]]
 }
+
+# A podman for a Mac: `info` succeeds only after the file machine-running
+# exists. `machine start` creates that file, unless the file machine-wont-start
+# exists. Every other call is one line in $TOOLS_LOG.
+write_machine_podman() {
+  cat >"$FAKES/podman" <<FAKE
+#!/bin/sh
+case "\$1" in
+info) [ -f "$BATS_TEST_TMPDIR/machine-running" ]; exit ;;
+image) exit 0 ;;
+esac
+printf '%s\n' "podman \$*" >>"$TOOLS_LOG"
+if [ "\$1 \$2" = "machine start" ] && [ ! -f "$BATS_TEST_TMPDIR/machine-wont-start" ]; then
+  : >"$BATS_TEST_TMPDIR/machine-running"
+fi
+FAKE
+  chmod 755 "$FAKES/podman"
+  printf '#!/bin/sh\necho Darwin\n' >"$FAKES/uname"
+  chmod 755 "$FAKES/uname"
+}
+
+@test "on a Mac with a stopped Podman machine the launcher starts it once, then runs the job" {
+  write_machine_podman
+  run_launcher run photos
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^podman machine start' "$TOOLS_LOG")" -eq 1 ]
+  [[ "$(cat "$TOOLS_LOG")" == *" run photos" ]]
+}
+
+@test "with a running Podman machine the launcher does not start it" {
+  write_machine_podman
+  : >"$BATS_TEST_TMPDIR/machine-running"
+  run_launcher run photos
+  [ "$status" -eq 0 ]
+  ! grep -q '^podman machine' "$TOOLS_LOG"
+}
+
+@test "when the Podman machine stays down the launcher names it, and a scheduled run notifies" {
+  write_machine_podman
+  fake_tool osascript "$FAKES"
+  : >"$BATS_TEST_TMPDIR/machine-wont-start"
+  run_launcher run all
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^podman machine start' "$TOOLS_LOG")" -eq 1 ]
+  [[ "$output" == *"the Podman machine is not running. Start it with: podman machine start"* ]]
+  [[ "$output" != *"no image"* ]]
+  ! grep -q '^podman run' "$TOOLS_LOG"
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 1"* ]]
+}
+
+@test "PODMAN_MACHINE_START=0 stops the launcher before it starts the machine" {
+  write_machine_podman
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'PODMAN_MACHINE_START=0\n' >"$CLOUDSYNC_CONFIG_DIR/config"
+  run_launcher run photos
+  [ "$status" -eq 1 ]
+  ! grep -q '^podman machine' "$TOOLS_LOG"
+  [[ "$output" == *"Start it with: podman machine start"* ]]
+}
+
+@test "on Linux the launcher does not ask for the Podman machine" {
+  printf '#!/bin/sh\nprintf "%%s\\n" "podman $*" >>"%s"\nexit 1\n' "$TOOLS_LOG" >"$FAKES/podman"
+  chmod 755 "$FAKES/podman"
+  printf '#!/bin/sh\necho Linux\n' >"$FAKES/uname"
+  chmod 755 "$FAKES/uname"
+  run_launcher status
+  [[ "$output" != *"Podman machine"* ]]
+  ! grep -q 'podman info' "$TOOLS_LOG"
+}
+
+@test "a missing image on a running Podman machine still reports no image" {
+  write_machine_podman
+  : >"$BATS_TEST_TMPDIR/machine-running"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in info) exit 0 ;; image|pull) exit 1 ;; esac' >"$FAKES/podman"
+  run_launcher status
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cloudsync: no image. Run make image"* ]]
+}

@@ -28,6 +28,10 @@
                              #   auto = only for non-interactive (launchd) runs
                              #   always = also for manual runs | never = off
 
+# --- Podman machine (macOS launcher) -----------------------------------------
+#PODMAN_MACHINE_START=1      # 1 = the launcher starts a stopped Podman machine once
+                             # before it runs the image, 0 = it only reports the stopped machine
+
 # --- folders -----------------------------------------------------------------
 # The launcher sets the folders before it starts the image, so this file cannot
 # change them. Set CLOUDSYNC_CONFIG_DIR, CLOUDSYNC_STATE_DIR, or CLOUDSYNC_LOG_DIR
