@@ -77,7 +77,7 @@ run_container() {
     -v "$config_dir:$config_dir" -v "$state_dir:$state_dir" -v "$log_dir:$log_dir" \
     -v "$rclone_config_dir:$rclone_config_dir" -v "$rclone_cache_dir:$rclone_cache_dir" "$@"
   set -- \
-    -e "HOME=$HOME" -e "CLOUDSYNC_CONTAINER=1" \
+    -e "HOME=$HOME" \
     -e "CLOUDSYNC_CONFIG_DIR=$config_dir" -e "CLOUDSYNC_STATE_DIR=$state_dir" -e "CLOUDSYNC_LOG_DIR=$log_dir" \
     -e XDG_CONFIG_HOME -e XDG_STATE_HOME -e XDG_CACHE_HOME -e TZ "$@"
   podman run --rm "$tty" --pid=host --security-opt label=disable @LAUNCH_ARGS@ "$@"

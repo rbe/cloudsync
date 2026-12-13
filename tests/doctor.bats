@@ -1,4 +1,3 @@
-# id: ADR-0003
 # id: ADR-0005
 
 load helpers
@@ -6,40 +5,6 @@ load helpers
 setup() {
   setup_cloudsync
   printf 'Nx:\nFilen:\n' >"$FAKE_RCLONE_DIR/remotes"
-}
-
-@test "doctor reports the rclone copy in the bin folder as the stable copy" {
-  write_jobs 'photos\tcopy\t/src\t/dst'
-  run_cloudsync doctor
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"FDA-stable copy (rclone v1.99.0)"* ]]
-}
-
-@test "cloudsync prefers the rclone of the bin folder over one earlier on PATH" {
-  mkdir -p "$BATS_TEST_TMPDIR/other"
-  printf '#!/bin/bash\necho other\n' >"$BATS_TEST_TMPDIR/other/rclone"
-  chmod 755 "$BATS_TEST_TMPDIR/other/rclone"
-  PATH="$BATS_TEST_TMPDIR/other:$PATH" run_cloudsync doctor
-  [[ "$output" == *"rclone    : $CLOUDSYNC_BINDIR/rclone"* ]]
-}
-
-@test "doctor fails when the rclone in use is not the copy of the bin folder" {
-  mkdir -p "$BATS_TEST_TMPDIR/other"
-  mv "$CLOUDSYNC_BINDIR/rclone" "$BATS_TEST_TMPDIR/other/rclone"
-  PATH="$BATS_TEST_TMPDIR/other:$PATH" run_cloudsync doctor
-  [[ "$output" == *"not $CLOUDSYNC_BINDIR/rclone"* ]]
-}
-
-@test "doctor warns about an installed script that is a symlink" {
-  ln -s "$SCRIPT" "$CLOUDSYNC_BINDIR/cloudsync"
-  run_cloudsync doctor
-  [[ "$output" == *"symlink into the git clone"* ]]
-}
-
-@test "doctor accepts an installed script that is a copy" {
-  cp "$SCRIPT" "$CLOUDSYNC_BINDIR/cloudsync"
-  run_cloudsync doctor
-  [[ "$output" == *"installed copy"* ]]
 }
 
 @test "doctor says when the job map is missing" {

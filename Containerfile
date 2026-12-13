@@ -11,7 +11,6 @@ RUN apk add --no-cache bash tzdata
 COPY --chmod=755 dist/cloudsync /usr/local/bin/cloudsync
 COPY dist/examples /usr/share/cloudsync/examples
 
-ENV CLOUDSYNC_CONTAINER=1 \
-    CLOUDSYNC_EXAMPLES_DIR=/usr/share/cloudsync/examples
+ENV CLOUDSYNC_EXAMPLES_DIR=/usr/share/cloudsync/examples
 
 ENTRYPOINT ["cloudsync"]

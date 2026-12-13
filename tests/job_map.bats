@@ -89,30 +89,6 @@ setup() {
   [[ "$output" != *"comment"* ]]
 }
 
-@test "edit with a valid map reports that the map is fine" {
-  write_jobs 'photos\tcopy\t/src\t/dst'
-  EDITOR=true run_cloudsync edit
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"job map OK"* ]]
-}
-
-@test "edit exits 1 when the editor leaves a line with spaces" {
-  write_jobs 'photos\tcopy\t/src\t/dst'
-  printf '#!/bin/bash\nprintf "bad line here\\n" >> "$1"\n' >"$BATS_TEST_TMPDIR/bad-editor"
-  chmod 755 "$BATS_TEST_TMPDIR/bad-editor"
-  EDITOR="$BATS_TEST_TMPDIR/bad-editor" run_cloudsync edit
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"no TAB"* ]]
-  [[ "$output" == *"job map has errors"* ]]
-}
-
-@test "edit without a job map exits 1" {
-  rm -f "$JOBS"
-  EDITOR=true run_cloudsync edit
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"No job map yet"* ]]
-}
-
 @test "a bisync run without a baseline stops and names resync" {
   write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
   run_cloudsync run sync2

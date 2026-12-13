@@ -1,4 +1,5 @@
 # id: ADR-0007
+# id: ADR-0008
 
 load helpers
 
@@ -7,77 +8,66 @@ setup() {
   printf 'NOTIFY=always\n' >"$CLOUDSYNC_CONFIG_DIR/config"
   TOOLS_LOG="$BATS_TEST_TMPDIR/tools.log"
   : >"$TOOLS_LOG"
-  fake_tool brctl "$CLOUDSYNC_BINDIR"
-  fake_tool osascript "$CLOUDSYNC_BINDIR"
-  fake_tool launchctl "$CLOUDSYNC_BINDIR"
-  fake_tool curl "$CLOUDSYNC_BINDIR"
-  fake_tool editor "$CLOUDSYNC_BINDIR"
+  fake_tool brctl "$FAKE_BIN"
+  fake_tool osascript "$FAKE_BIN"
+  fake_tool launchctl "$FAKE_BIN"
+  fake_tool curl "$FAKE_BIN"
+  fake_tool editor "$FAKE_BIN"
   ICLOUD="$HOME/Library/Mobile Documents"
 }
 
-@test "container setup seeds the config folder and installs and downloads nothing" {
+@test "setup seeds the config folder and installs and downloads nothing" {
   rm -rf "$CLOUDSYNC_CONFIG_DIR"
-  CLOUDSYNC_CONTAINER=1 run_cloudsync setup
+  run_cloudsync setup
   [ "$status" -eq 0 ]
   [ -f "$JOBS" ]
   [ -f "$CLOUDSYNC_CONFIG_DIR/config" ]
   [ -f "$CLOUDSYNC_CONFIG_DIR/icloud.filter" ]
-  [ ! -e "$CLOUDSYNC_BINDIR/cloudsync" ]
+  [ ! -e "$FAKE_BIN/cloudsync" ]
   [ ! -s "$TOOLS_LOG" ]
 }
 
-@test "container setup works on a system that is not macOS" {
-  CLOUDSYNC_CONTAINER=1 run_cloudsync setup
+@test "setup works on a system that is not macOS" {
+  run_cloudsync setup
   [ "$status" -eq 0 ]
   [[ "$output" != *"is for macOS"* ]]
 }
 
-@test "container setup seeds from the examples folder that CLOUDSYNC_EXAMPLES_DIR names" {
+@test "setup seeds from the examples folder that CLOUDSYNC_EXAMPLES_DIR names" {
   mkdir -p "$BATS_TEST_TMPDIR/examples"
   printf '#seeded-job\n' >"$BATS_TEST_TMPDIR/examples/jobs.tsv"
   rm -f "$JOBS"
-  CLOUDSYNC_EXAMPLES_DIR="$BATS_TEST_TMPDIR/examples" CLOUDSYNC_CONTAINER=1 run_cloudsync setup
+  CLOUDSYNC_EXAMPLES_DIR="$BATS_TEST_TMPDIR/examples" run_cloudsync setup
   [ "$status" -eq 0 ]
   [ "$(cat "$JOBS")" = "#seeded-job" ]
 }
 
-@test "container schedule refuses and does not call launchctl" {
-  CLOUDSYNC_CONTAINER=1 run_cloudsync schedule install hourly
+@test "schedule and edit exit 1 in the image, name the launcher, and call no Mac tool" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  run_cloudsync schedule install hourly
   [ "$status" -eq 1 ]
-  [[ "$output" == *"schedule: runs on the Mac"* ]]
+  [[ "$output" == *"schedule: the launcher runs it on the Mac"* ]]
+  EDITOR="$FAKE_BIN/editor" run_cloudsync edit
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"edit: the launcher runs it on the Mac"* ]]
   [ ! -s "$TOOLS_LOG" ]
   [ ! -e "$HOME/Library/LaunchAgents" ]
 }
 
-@test "container edit refuses and does not start the editor" {
-  write_jobs 'photos\tcopy\t/src\t/dst'
-  EDITOR="$CLOUDSYNC_BINDIR/editor" CLOUDSYNC_CONTAINER=1 run_cloudsync edit
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"edit: runs on the Mac"* ]]
-  [ ! -s "$TOOLS_LOG" ]
-}
-
-@test "container run does not call brctl, even for an @prefetch job" {
+@test "a run does not call brctl, even for an @prefetch job" {
   write_jobs "photos\tcopy\tiCloudAll\t/dst\t@prefetch"
-  CLOUDSYNC_CONTAINER=1 run_cloudsync run photos
+  run_cloudsync run photos
   [ "$status" -eq 0 ]
   [ -n "$(rclone_writes)" ]
   [ ! -s "$TOOLS_LOG" ]
 }
 
-@test "container run does not call osascript when a job fails" {
+@test "a run does not call osascript when a job fails" {
   write_jobs 'photos\tcopy\t/src\t/dst'
   printf '1\n' >"$FAKE_RCLONE_DIR/exit-code"
-  CLOUDSYNC_CONTAINER=1 run_cloudsync run photos
+  run_cloudsync run photos
   [ "$status" -eq 1 ]
   [ ! -s "$TOOLS_LOG" ]
-}
-
-@test "without the container variable a run calls brctl for the iCloud path of an @prefetch job" {
-  write_jobs "photos\tcopy\tiCloudAll\t/dst\t@prefetch"
-  run_cloudsync run photos
-  [ "$status" -eq 0 ]
-  [ "$(cat "$TOOLS_LOG")" = "brctl download $ICLOUD" ]
 }
 
 @test "prefetch-paths prints the iCloud paths of the @prefetch jobs and changes nothing" {
@@ -99,13 +89,6 @@ setup() {
   [ ! -s "$CALLS" ]
   [ ! -s "$TOOLS_LOG" ]
   [ ! -d "$HOME/.cloudsync-backups" ]
-}
-
-@test "prefetch-paths works in the container and prints the same paths" {
-  write_jobs "a\tcopy\tiCloudAll\tNx:a\t@prefetch"
-  CLOUDSYNC_CONTAINER=1 run_cloudsync prefetch-paths a
-  [ "$status" -eq 0 ]
-  [ "$output" = "$ICLOUD" ]
 }
 
 @test "prefetch-paths exits 1 for an unknown job and for a missing argument" {
@@ -133,20 +116,26 @@ setup() {
   write_jobs 'photos\tsync\t/src\tNx:Photos'
   printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
   printf '20200101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
-  CLOUDSYNC_CONTAINER=1 run_cloudsync list backups
+  run_cloudsync list backups
   [ "$status" -eq 0 ]
   [[ "$output" == *"20200101-000000"* ]]
   [[ "$output" =~ photos\ +20200101-000000\ +[0-9]+d ]]
 }
 
-@test "container doctor accepts the rclone of the image and asks for no copy in the bin folder" {
+@test "doctor reports the rclone of the image" {
   write_jobs 'photos\tcopy\t/src\t/dst'
-  mkdir -p "$BATS_TEST_TMPDIR/image-bin"
-  mv "$CLOUDSYNC_BINDIR/rclone" "$BATS_TEST_TMPDIR/image-bin/rclone"
-  PATH="$BATS_TEST_TMPDIR/image-bin:$PATH" CLOUDSYNC_CONTAINER=1 run_cloudsync doctor
+  run_cloudsync doctor
   [ "$status" -eq 0 ]
   [[ "$output" == *"image     : cloudsync and rclone run in the container image"* ]]
   [[ "$output" == *"rclone of the image (rclone v1.99.0)"* ]]
-  [[ "$output" != *"FDA-stable"* ]]
-  [[ "$output" != *"not $CLOUDSYNC_BINDIR/rclone"* ]]
+}
+
+@test "setup installs no script and no rclone, and setup --upgrade is gone" {
+  run_cloudsync setup --upgrade
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"setup: unknown flag '--upgrade'"* ]]
+  run_cloudsync setup
+  [ "$status" -eq 0 ]
+  [ "$(ls "$FAKE_BIN" | sort | tr '\n' ' ')" = "brctl curl editor fzf launchctl osascript rclone " ]
+  [ ! -e "$HOME/.local/bin" ]
 }

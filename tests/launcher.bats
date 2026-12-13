@@ -59,7 +59,6 @@ run_launcher() {
   [[ "$call" == *"-v $HOME/.config/rclone:$HOME/.config/rclone "* ]]
   [[ "$call" == *"-v $HOME/.cache/rclone:$HOME/.cache/rclone "* ]]
   [[ "$call" == *"-e HOME=$HOME "* ]]
-  [[ "$call" == *"-e CLOUDSYNC_CONTAINER=1 "* ]]
   [[ "$call" == *" localhost/cloudsync:local status" ]]
 }
 
