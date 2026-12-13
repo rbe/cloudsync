@@ -17,26 +17,6 @@ name="@NAME@"
 label="com.user.cloudsync"
 rclone_auth_port=53682
 
-if ! command -v podman >/dev/null 2>&1; then
-  printf '%s\n' "$name: podman is not installed or not in PATH. Install Podman first." >&2
-  exit 127
-fi
-
-image="$(printenv @IMAGE_VAR@ || true)"
-if [ -z "$image" ]; then
-  if podman image exists "@LOCAL_IMAGE@"; then
-    image="@LOCAL_IMAGE@"
-  else
-    image="@IMAGE@:latest"
-    if ! podman image exists "$image" && ! podman pull -q "$image" >/dev/null; then
-      printf '%s\n' "$name: no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." >&2
-      exit 1
-    fi
-  fi
-fi
-
-@LAUNCH_PREPARE@
-
 # The folders of cloudsync. The launcher is the only place of their defaults
 # (ADR-0006). It mounts each folder and passes it to the image, and the script
 # in the image stops when one of the three CLOUDSYNC_*_DIR values is missing.
@@ -49,6 +29,52 @@ icloud_dir="$HOME/Library/Mobile Documents"
 jobs_file="$config_dir/jobs.tsv"
 
 mkdir -p "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
+
+# A macOS notification after a failed run. NOTIFY in the config file is
+# auto (only when no terminal shows the output), always, or never.
+notify_failure() {
+  command -v osascript >/dev/null 2>&1 || return 0
+  mode=auto
+  if [ -f "$config_dir/config" ]; then
+    value="$(sed -n "s/^NOTIFY=[\"']*\([a-z]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
+    [ -z "$value" ] || mode="$value"
+  fi
+  case "$mode" in
+  never) return 0 ;;
+  always) ;;
+  *) [ ! -t 1 ] || return 0 ;;
+  esac
+  osascript -e "display notification \"$1 failed with status $2. See: $name logs\" with title \"$name\"" >/dev/null 2>&1 || true
+}
+
+# A scheduled run has no terminal, so a failure before the image starts must
+# also reach the notification. The run commands notify; other commands only
+# print the message.
+stop_before_image() {
+  printf '%s\n' "$name: $2" >&2
+  case "${1:-}" in
+  run | dry | resync) notify_failure "$name ${1:-}" "$3" ;;
+  esac
+  exit "$3"
+}
+
+if ! command -v podman >/dev/null 2>&1; then
+  stop_before_image "${1:-}" "podman is not installed or not in PATH. Install Podman first." 127
+fi
+
+image="$(printenv @IMAGE_VAR@ || true)"
+if [ -z "$image" ]; then
+  if podman image exists "@LOCAL_IMAGE@"; then
+    image="@LOCAL_IMAGE@"
+  else
+    image="@IMAGE@:latest"
+    if ! podman image exists "$image" && ! podman pull -q "$image" >/dev/null; then
+      stop_before_image "${1:-}" "no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." 1
+    fi
+  fi
+fi
+
+@LAUNCH_PREPARE@
 
 # The log timestamps and the age of a backup follow the time zone of the Mac.
 if [ -z "${TZ:-}" ] && [ -L /etc/localtime ]; then
@@ -127,23 +153,6 @@ prefetch() {
   done
 }
 
-# A macOS notification after a failed run. NOTIFY in the config file is
-# auto (only when no terminal shows the output), always, or never.
-notify_failure() {
-  command -v osascript >/dev/null 2>&1 || return 0
-  mode=auto
-  if [ -f "$config_dir/config" ]; then
-    value="$(sed -n "s/^NOTIFY=[\"']*\([a-z]*\).*/\1/p" "$config_dir/config" | tail -n 1)"
-    [ -z "$value" ] || mode="$value"
-  fi
-  case "$mode" in
-  never) return 0 ;;
-  always) ;;
-  *) [ ! -t 1 ] || return 0 ;;
-  esac
-  osascript -e "display notification \"$1 failed with status $2. See: $name logs\" with title \"$name\"" >/dev/null 2>&1 || true
-}
-
 host_edit() {
   if [ ! -f "$jobs_file" ]; then
     printf '%s\n' "No job map yet: $jobs_file" "Run: $name setup" >&2
@@ -155,6 +164,19 @@ host_edit() {
   fi
   printf '%s\n' "job map has errors — fix with: $name edit" >&2
   return 1
+}
+
+# The PATH of the launchd agent. launchd starts with a short PATH, so the
+# agent names the folder of the podman that runs now, and the folders of the
+# Podman installer (/opt/podman/bin) and of Homebrew.
+launchd_path() {
+  podman_dir="$(dirname "$(command -v podman)")"
+  path="$HOME/.local/bin:/opt/podman/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  case ":$path:" in
+  *":$podman_dir:"*) ;;
+  *) path="$podman_dir:$path" ;;
+  esac
+  printf '%s' "$path"
 }
 
 # The path of this launcher, which the launchd agent calls.
@@ -218,7 +240,7 @@ $trigger
   <key>StandardOutPath</key>  <string>$log_dir/launchd.out.log</string>
   <key>StandardErrorPath</key><string>$log_dir/launchd.err.log</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <dict><key>PATH</key><string>$(launchd_path)</string></dict>
 </dict>
 </plist>
 PLIST

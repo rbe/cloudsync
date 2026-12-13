@@ -32,9 +32,11 @@ Each new behaviour has a bats test with the `id:` line of its file. The regressi
 
 The cloud session has no Podman, so the tools ran in host mode (`TOOLS=host`). `make host-tools` installed the Python tools and editorconfig-checker. No target installs shfmt, shellcheck, bats, or kcov for host mode. I installed shfmt v3.10.0, shellcheck v0.10.0, and bats v1.11.1, the versions of the images, in `/tmp/tools` outside the repository. kcov has no package here, so `make coverage` and `make test-changed` did not run. The language skill `r-shell` was used. `r-review` runs the gates.
 
+Two launchd gaps were closed after the first push. The agent PATH now names the folder of the podman that ran `schedule install`, and `/opt/podman/bin`, where the Podman installer puts podman. A `run`, `dry`, or `resync` that stops before the image starts, because podman or the image is missing, now sends the failure notification. Each has a bats test in `tests/launcher.bats`.
+
 ## Review
 
-Not invoked yet.
+`make gates TOOLS=host` passed after the last commit. kcov v44 was built from source for host mode; the image pins v42. Nothing ran under bash 3.2, in Podman, or under launchd.
 
 ## Release
 

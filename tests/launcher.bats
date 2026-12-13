@@ -3,6 +3,8 @@
 
 load helpers
 
+bats_require_minimum_version 1.5.0
+
 # The launcher is launcher.sh with the placeholders that make install fills in.
 # Every tool of the Mac and Podman itself are fakes that record their calls in
 # $TOOLS_LOG, so no test starts a container, calls launchd, or touches iCloud.
@@ -286,4 +288,38 @@ run_launcher() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"cloudsync: no image. Run make image in the checkout of cloudsync"* ]]
   ! grep -q 'podman run' "$TOOLS_LOG"
+}
+
+@test "a scheduled run without an image sends the failure notification" {
+  fake_tool osascript "$FAKES"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in image|pull) exit 1 ;; esac' >"$FAKES/podman"
+  chmod 755 "$FAKES/podman"
+  run_launcher run all
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cloudsync: no image."* ]]
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 1"* ]]
+}
+
+@test "a scheduled run without podman exits 127 and sends the failure notification" {
+  fake_tool osascript "$FAKES"
+  rm "$FAKES/podman"
+  PATH="$FAKES:/usr/bin:/bin" run -127 "$LAUNCHER" run all
+  [[ "$output" == *"podman is not installed or not in PATH"* ]]
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 127"* ]]
+}
+
+@test "a command other than run, dry, or resync without podman sends no notification" {
+  fake_tool osascript "$FAKES"
+  rm "$FAKES/podman"
+  PATH="$FAKES:/usr/bin:/bin" run -127 "$LAUNCHER" status
+  [ "$(grep -c '^osascript' "$TOOLS_LOG")" -eq 0 ]
+}
+
+@test "the agent PATH names the folder of the current podman and the Podman installer folder" {
+  run_launcher schedule install hourly
+  [ "$status" -eq 0 ]
+  plist="$HOME/Library/LaunchAgents/com.user.cloudsync.plist"
+  path_line="$(grep -A1 '<key>PATH</key>' "$plist" | tr -d '\n')"
+  [[ "$path_line" == *"<string>$FAKES:"* ]]
+  [[ "$path_line" == *":/opt/podman/bin:"* ]]
 }
