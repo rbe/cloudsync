@@ -128,6 +128,18 @@ setup() {
   [[ "$output" == *"photos"*"OK"*"1.5 KiB"* ]]
 }
 
+@test "the recorded detail names the deletions and the errors of the last stats block" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  {
+    printf 'Transferred:   1 KiB / 1 KiB, 100%%, 0 B/s, ETA -\nErrors: 0\nDeleted: 0 (files), 0 (dirs)\n'
+    printf '2026/01/01 03:00:00 INFO  :\nTransferred:   1.5 KiB / 1.5 KiB, 100%%, 0 B/s, ETA -\n'
+    printf 'Errors:                 2 (retrying may help)\nDeleted:        3 (files), 0 (dirs)\n'
+  } >"$FAKE_RCLONE_DIR/log-lines"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+  [ "$(cut -f5 "$CLOUDSYNC_STATE_DIR/status/photos")" = "1.5 KiB / 1.5 KiB, 3 deleted, 2 errors" ]
+}
+
 @test "a failed rclone run exits 1 and records failed" {
   write_jobs 'photos\tcopy\t/src\t/dst'
   printf '3\n' >"$FAKE_RCLONE_DIR/exit-code"

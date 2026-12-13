@@ -78,6 +78,8 @@ load_folders() {
   fi
   # shellcheck source=/dev/null
   if [ -f "$CONFIG_FILE" ]; then . "$CONFIG_FILE" || return 1; fi
+  # The backup folder of a sync job is never part of the transfer.
+  BACKUP_EXCLUDE=(--exclude "/$BACKUP_ROOT_NAME/**")
   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" || {
     err "cloudsync: cannot create the folders $CONFIG_DIR, $LOG_DIR, $STATE_DIR"
     return 1
@@ -512,110 +514,36 @@ run_job() {
   return $rc
 }
 
+# Run one job: check the bisync baseline and the safety gate, run rclone,
+# and record the outcome.
 _do_job() {
   local name="$1" dry="${2:-0}" resync="${3:-0}"
-  local start=$SECONDS
+  local start=$SECONDS src dst log rc detail outcome=failed
   need_rclone || return 1
   load_job "$name" || return 1
-
-  local src dst
   src="$(resolve_path "$J_SRC")"
   dst="$(resolve_path "$J_DST")"
-
   parse_extra "$J_EXTRA"
 
-  if [ "$J_MODE" = bisync ] && [ "$resync" != 1 ]; then
-    local bstat
-    _bisync_baseline_stat "$src" "$dst"
-    bstat=$?
-    if [ "$bstat" -ne 0 ]; then
-      if [ "$bstat" -eq 2 ]; then
-        err "[$name] bisync listings in error state. Run: cloudsync resync $name"
-      else
-        err "[$name] no bisync baseline. Run: cloudsync resync $name  (required before the first run)"
-      fi
-      [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "no bisync baseline"
-      return 1
-    fi
+  if [ "$J_MODE" = bisync ] && [ "$resync" != 1 ] && ! bisync_ready "$name" "$src" "$dst"; then
+    [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "no bisync baseline"
+    return 1
   fi
-
-  # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
-  local log="$LOG_DIR/$name-$(TS).log"
-
-  # Interactive => live progress; non-tty (launchd) => periodic full stats blocks.
-  # (Full stats, not --stats-one-line, so the log carries labeled Transferred:/
-  #  Errors:/Deleted: lines that 'status' and the failure summary parse.)
-  local ui_flags
-  if [ -t 1 ]; then
-    ui_flags="--progress"
-  else ui_flags="--stats=1m"; fi
-
-  # shellcheck disable=SC2206 # ui_flags holds one rclone flag, and the word split is intended
-  local -a common=(--transfers "$TRANSFERS" --checkers "$CHECKERS"
-    --log-file "$log" --log-level INFO $ui_flags)
-  [ "$dry" = 1 ] && common+=(--dry-run)
-
   # Safety gate: on real (non-dry) runs, never let a mirror silently delete a lot,
   # or wipe a side because the other came back empty/unreadable. --force bypasses.
-  if [ "$dry" = 0 ] && [ "$FORCE" = 0 ]; then
-    local _abort=""
-    case "$J_MODE" in
-    sync) preflight_guard "$name" "$src" "$dst" --exclude "/$BACKUP_ROOT_NAME/**" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
-    bisync) preflight_empty "$name" "$src" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" &&
-      preflight_empty "$name" "$dst" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
-    esac
-    if [ -n "$_abort" ]; then
-      record_status "$name" 1 $((SECONDS - start)) aborted "pre-flight safety gate"
-      return 1
-    fi
+  if [ "$dry" = 0 ] && [ "$FORCE" = 0 ] && ! safety_gate "$name" "$src" "$dst"; then
+    record_status "$name" 1 $((SECONDS - start)) aborted "pre-flight safety gate"
+    return 1
   fi
 
+  log="$LOG_DIR/$name-$(TS).log"
+  job_command "$name" "$src" "$dst" "$dry" "$resync" "$log" || return 1
   info "[$name] mode=$J_MODE  dry=$dry  $src  ->  $dst"
   info "       log: $log"
-
-  local -a cmd
-  case "$J_MODE" in
-  copy)
-    cmd=(rclone copy "$src" "$dst" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-    ;;
-  sync)
-    # Keep overwritten/deleted files in a backup dir, and exclude that dir from
-    # the transfer so it never overlaps the destination (fatal for remote-root
-    # dests like 'Filen:') and is never re-synced/deleted between clouds.
-    local bk
-    bk="$(backup_dir_for "$name" "$dst")"
-    cmd=(rclone sync "$src" "$dst" --backup-dir "$bk"
-      --exclude "/$BACKUP_ROOT_NAME/**"
-      --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-    ;;
-  bisync)
-    cmd=(rclone bisync "$src" "$dst" --resilient --recover
-      --conflict-resolve newer --conflict-loser pathname
-      --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-    [ "$resync" = 1 ] && cmd+=(--resync)
-    ;;
-  *)
-    err "[$name] unknown mode '$J_MODE' (use copy|sync|bisync)"
-    return 1
-    ;;
-  esac
-
-  "${cmd[@]}"
-  local rc=$?
-
-  # Distil a one-line summary from rclone's log (bytes / deletions / errors).
-  local detail="" xfer del errs
-  if [ -f "$log" ]; then
-    xfer="$(grep -aE 'Transferred:.*B / ' "$log" | tail -1 | sed -E 's/.*Transferred:[[:space:]]*//; s/,.*//')"
-    del="$(grep -a 'Deleted:' "$log" | tail -1 | grep -oE '[0-9]+' | head -1)"
-    errs="$(grep -a 'Errors:' "$log" | tail -1 | grep -oE '[0-9]+' | head -1)"
-    detail="${xfer:-0 B}"
-    [ -n "$del" ] && [ "$del" != 0 ] && detail="$detail, ${del} deleted"
-    [ -n "$errs" ] && [ "$errs" != 0 ] && detail="$detail, ${errs} errors"
-  fi
-
-  local outcome
-  [ $rc -eq 0 ] && outcome=ok || outcome=failed
+  "${JOB_CMD[@]}"
+  rc=$?
+  detail="$(log_summary "$log")"
+  [ $rc -eq 0 ] && outcome=ok
   [ "$dry" = 0 ] && record_status "$name" "$rc" $((SECONDS - start)) "$outcome" "$detail"
   if [ $rc -eq 0 ]; then
     ok "[$name] done (rc=0) — $detail"
@@ -623,6 +551,85 @@ _do_job() {
     err "[$name] FAILED rc=$rc (see $log)"
   fi
   return $rc
+}
+
+# True when the bisync job has its baseline. Otherwise it names resync.
+bisync_ready() {
+  local name="$1" bstat
+  _bisync_baseline_stat "$2" "$3"
+  bstat=$?
+  case "$bstat" in
+  0) return 0 ;;
+  2) err "[$name] bisync listings in error state. Run: cloudsync resync $name" ;;
+  *) err "[$name] no bisync baseline. Run: cloudsync resync $name  (required before the first run)" ;;
+  esac
+  return 1
+}
+
+# The pre-flight check of a real run, by the mode of the loaded job.
+safety_gate() {
+  local name="$1" src="$2" dst="$3"
+  case "$J_MODE" in
+  sync) preflight_guard "$name" "$src" "$dst" "${BACKUP_EXCLUDE[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" ;;
+  bisync)
+    preflight_empty "$name" "$src" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" &&
+      preflight_empty "$name" "$dst" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
+    ;;
+  esac
+}
+
+# Set JOB_CMD to the rclone command of the loaded job.
+# $1=name $2=src $3=dst $4=dry(0/1) $5=resync(0/1) $6=log file
+job_command() {
+  local name="$1" src="$2" dst="$3" dry="$4" resync="$5" log="$6"
+  # Interactive => live progress; non-tty (launchd) => periodic full stats blocks.
+  # (Full stats, not --stats-one-line, so the log carries labeled Transferred:/
+  #  Errors:/Deleted: lines that 'status' and the failure summary parse.)
+  local progress=--stats=1m
+  [ -t 1 ] && progress=--progress
+  local -a common=(--transfers "$TRANSFERS" --checkers "$CHECKERS"
+    --log-file "$log" --log-level INFO "$progress")
+  [ "$dry" = 1 ] && common+=(--dry-run)
+  case "$J_MODE" in
+  copy)
+    JOB_CMD=(rclone copy "$src" "$dst" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    ;;
+  sync)
+    # Keep overwritten/deleted files in a backup dir, and exclude that dir from
+    # the transfer so it never overlaps the destination (fatal for remote-root
+    # dests like 'Filen:') and is never re-synced/deleted between clouds.
+    JOB_CMD=(rclone sync "$src" "$dst" --backup-dir "$(backup_dir_for "$name" "$dst")"
+    "${BACKUP_EXCLUDE[@]}"
+    --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    ;;
+  bisync)
+    JOB_CMD=(rclone bisync "$src" "$dst" --resilient --recover
+      --conflict-resolve newer --conflict-loser pathname
+      --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    [ "$resync" = 1 ] && JOB_CMD+=(--resync)
+    ;;
+  *)
+    err "[$name] unknown mode '$J_MODE' (use copy|sync|bisync)"
+    return 1
+    ;;
+  esac
+  return 0
+}
+
+# One line from the rclone log of a run: bytes, deletions, errors. One awk
+# pass reads the last stats block. Prints nothing when the log is missing.
+log_summary() {
+  [ -f "$1" ] || return 0
+  awk '
+    /Transferred:.*B \/ / { x = $0; sub(/.*Transferred:[ \t]*/, "", x); sub(/,.*/, "", x); xfer = x }
+    /Deleted:/ { d = $0; sub(/.*Deleted:[^0-9]*/, "", d); if (match(d, /^[0-9]+/)) del = substr(d, 1, RLENGTH) }
+    /Errors:/ { e = $0; sub(/.*Errors:[^0-9]*/, "", e); if (match(e, /^[0-9]+/)) errs = substr(e, 1, RLENGTH) }
+    END {
+      s = (xfer == "" ? "0 B" : xfer)
+      if (del != "" && del != "0") s = s ", " del " deleted"
+      if (errs != "" && errs != "0") s = s ", " errs " errors"
+      print s
+    }' "$1"
 }
 
 run_set() {
@@ -904,7 +911,7 @@ verify_job() {
   src="$(resolve_path "$J_SRC")"
   dst="$(resolve_path "$J_DST")"
   parse_extra "$J_EXTRA"
-  [ "$J_MODE" = sync ] && EXTRA_ARGS+=(--exclude "/$BACKUP_ROOT_NAME/**")
+  [ "$J_MODE" = sync ] && EXTRA_ARGS+=("${BACKUP_EXCLUDE[@]}")
   # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
   local log="$LOG_DIR/verify-$name-$(TS).log"
   local -a cmp=(--one-way --log-file "$log" --log-level NOTICE)
@@ -1207,10 +1214,8 @@ EOF
 
 # ---------------------------------------------------------------------------
 main() {
-  # shellcheck disable=SC2178 # cmd is an array only inside _do_job; SC2178 mixes up the two scopes
   local cmd="${1:-menu}"
   shift 2>/dev/null || true
-  # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
   case "$cmd" in
   help | -h | --help)
     usage
@@ -1218,7 +1223,6 @@ main() {
     ;;
   esac
   load_folders || exit 1
-  # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
   case "$cmd" in
   setup) cmd_setup "$@" ;;
   menu | "") cmd_menu ;;
@@ -1267,7 +1271,6 @@ main() {
   doctor) cmd_doctor ;;
   clean) cmd_clean "$@" ;;
   *)
-    # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
     err "Unknown command: $cmd"
     usage
     exit 1
