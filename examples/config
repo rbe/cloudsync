@@ -28,6 +28,10 @@
                              #   auto = only for non-interactive (launchd) runs
                              #   always = also for manual runs | never = off
 
+# --- Podman machine (macOS launcher) -----------------------------------------
+#PODMAN_MACHINE_START=1      # 1 = the launcher starts a stopped Podman machine once
+                             # before it runs the image, 0 = it only reports the stopped machine
+
 # --- image updates (read by the launcher on the Mac) ------------------------
 #IMAGE_PULL_DAYS=7           # before run, dry, and resync the launcher pulls the published image
                              # when the last pull is older than this many days. A failed pull

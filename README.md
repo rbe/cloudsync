@@ -131,7 +131,7 @@ Sync backups on the destination are **not** auto-pruned (`cloudsync clean backup
 | Sync backups | `<dest>/.cloudsync-backups/<job>/<timestamp>/` |
 | Bisync listings | `~/.local/state/cloudsync/bisync/` |
 
-Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The agent needs a running Podman machine. After a failed run with no terminal, the launcher shows a macOS notification, unless `NOTIFY=never` is in the config file.
+Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The agent needs a running Podman machine. If the machine is stopped, for example after a restart, the launcher runs `podman machine start` once before it runs the image, unless `PODMAN_MACHINE_START=0` is in the config file (default 1). If the machine stays down, the launcher stops with a message that names the stopped machine. After a failed run with no terminal, the launcher shows a macOS notification, unless `NOTIFY=never` is in the config file.
 
 ## Development
 

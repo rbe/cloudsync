@@ -116,6 +116,28 @@ image_pull_due() {
   [ $(($(date +%s) - last)) -ge $((days * 86400)) ]
 }
 
+# On macOS Podman runs in a virtual machine, and the machine is stopped after a
+# restart. Then every Podman command fails, which looks like a missing image.
+# podman info tells whether Podman reaches its engine. If it does not, the
+# launcher starts the machine once, unless PODMAN_MACHINE_START is 0 in the
+# config file, and stops with the real cause when the machine stays down.
+podman_reachable() {
+  podman info >/dev/null 2>&1
+}
+
+ensure_podman_machine() {
+  [ "$(uname -s)" = Darwin ] || return 0
+  ! podman_reachable || return 0
+  if [ "$(config_value PODMAN_MACHINE_START 1)" != 0 ]; then
+    printf '%s\n' "$name: the Podman machine is not running. Starting it with: podman machine start" >&2
+    podman machine start >&2 </dev/null || true
+    ! podman_reachable || return 0
+  fi
+  stop_before_image "${1:-}" "the Podman machine is not running. Start it with: podman machine start" 1
+}
+
+ensure_podman_machine "${1:-}"
+
 # The command update pulls the published image now, whichever image the
 # launcher would run. It is the only command that needs no image first.
 if [ "${1:-}" = update ]; then
