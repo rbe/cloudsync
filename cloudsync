@@ -18,16 +18,16 @@ set -o pipefail
 PROJECT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 
 # ---------------------------------------------------------------------------
-# Paths & defaults — standard OS locations (override via CLOUDSYNC_* env).
-#   config : $XDG_CONFIG_HOME/cloudsync   (~/.config/cloudsync)
-#   state  : $XDG_STATE_HOME/cloudsync    (~/.local/state/cloudsync)
-#   logs   : ~/Library/Logs/cloudsync     (macOS convention)
+# Folders. The launcher owns their defaults (ADR-0006): it mounts each folder
+# and always passes CLOUDSYNC_CONFIG_DIR, CLOUDSYNC_STATE_DIR, and
+# CLOUDSYNC_LOG_DIR. The script has no default of its own, so it cannot write
+# into a folder that the launcher did not mount. load_folders checks them.
 # ---------------------------------------------------------------------------
-CONFIG_DIR="${CLOUDSYNC_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cloudsync}"
+CONFIG_DIR="${CLOUDSYNC_CONFIG_DIR:-}"
 JOBS_FILE="$CONFIG_DIR/jobs.tsv"
 CONFIG_FILE="$CONFIG_DIR/config"
-LOG_DIR="${CLOUDSYNC_LOG_DIR:-$HOME/Library/Logs/cloudsync}"
-STATE_DIR="${CLOUDSYNC_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cloudsync}"
+LOG_DIR="${CLOUDSYNC_LOG_DIR:-}"
+STATE_DIR="${CLOUDSYNC_STATE_DIR:-}"
 LOCK_DIR="$STATE_DIR/locks"
 
 # Where the seed files of setup live: examples/ beside the script, or the
@@ -55,12 +55,6 @@ LAUNCHD_LOG_MAX_LINES=2000 # cap the appended launchd.out/err logs to this many 
 LOCK_STALE_HOURS=12        # remove orphaned lock dirs older than this (crashed runs)
 BACKUP_RETENTION_DAYS=90   # default age cutoff for 'backups clean' (sync backup-dir snapshots)
 
-# Load user overrides if present
-# shellcheck source=/dev/null
-[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
-
-mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" 2>/dev/null
-
 TS() { date +%Y%m%d-%H%M%S; }
 if [ -t 2 ]; then
   err() { printf '\033[31m%s\033[0m\n' "$*" >&2; }
@@ -71,6 +65,25 @@ else
   info() { printf '%s\n' "$*" >&2; }
   ok() { printf '%s\n' "$*" >&2; }
 fi
+
+# Stop when the launcher did not pass a folder, then read the config file and
+# create the folders. Every command but help calls it first.
+load_folders() {
+  local var missing=""
+  for var in CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR CLOUDSYNC_LOG_DIR; do
+    [ -n "${!var:-}" ] || missing="$missing $var"
+  done
+  if [ -n "$missing" ]; then
+    err "cloudsync: not set:$missing. Run cloudsync through the launcher, which sets and mounts these folders."
+    return 1
+  fi
+  # shellcheck source=/dev/null
+  if [ -f "$CONFIG_FILE" ]; then . "$CONFIG_FILE" || return 1; fi
+  mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" || {
+    err "cloudsync: cannot create the folders $CONFIG_DIR, $LOG_DIR, $STATE_DIR"
+    return 1
+  }
+}
 
 need_rclone() {
   command -v rclone >/dev/null 2>&1 && return 0
@@ -1127,6 +1140,7 @@ backups_clean() {
 
 # editorconfig-checker-disable
 usage() {
+  local config="${CONFIG_DIR:-<CLOUDSYNC_CONFIG_DIR>}" logs="${LOG_DIR:-<CLOUDSYNC_LOG_DIR>}"
   cat <<EOF
 cloudsync — rclone sync orchestrator (iCloud / NextCloud / Filen / OneDrive)
 
@@ -1167,9 +1181,9 @@ USAGE
   (destination backups are NOT auto-pruned — run 'clean backups' manually or schedule it)
 
 FILES
-  jobs map : $JOBS_FILE
-  config   : $CONFIG_FILE   (optional overrides)
-  logs     : $LOG_DIR
+  jobs map : $config/jobs.tsv
+  config   : $config/config   (optional overrides)
+  logs     : $logs
   backups  : <dest>/$BACKUP_ROOT_NAME/<job>/<timestamp>  (sync mode)
 
 JOB MAP FORMAT  (tab-separated)
@@ -1189,6 +1203,14 @@ main() {
   # shellcheck disable=SC2178 # cmd is an array only inside _do_job; SC2178 mixes up the two scopes
   local cmd="${1:-menu}"
   shift 2>/dev/null || true
+  # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
+  case "$cmd" in
+  help | -h | --help)
+    usage
+    return 0
+    ;;
+  esac
+  load_folders || exit 1
   # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
   case "$cmd" in
   setup) cmd_setup "$@" ;;
@@ -1237,7 +1259,6 @@ main() {
   logs) cmd_logs ;;
   doctor) cmd_doctor ;;
   clean) cmd_clean "$@" ;;
-  help | -h | --help) usage ;;
   *)
     # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
     err "Unknown command: $cmd"

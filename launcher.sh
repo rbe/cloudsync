@@ -37,7 +37,9 @@ fi
 
 @LAUNCH_PREPARE@
 
-# The folders of the script, with the same variables and defaults as the script.
+# The folders of cloudsync. The launcher is the only place of their defaults
+# (ADR-0006). It mounts each folder and passes it to the image, and the script
+# in the image stops when one of the three CLOUDSYNC_*_DIR values is missing.
 config_dir="${CLOUDSYNC_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cloudsync}"
 state_dir="${CLOUDSYNC_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cloudsync}"
 log_dir="${CLOUDSYNC_LOG_DIR:-$HOME/Library/Logs/cloudsync}"

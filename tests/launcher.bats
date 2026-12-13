@@ -1,4 +1,5 @@
 # id: ADR-0007
+# id: ADR-0006
 
 load helpers
 
@@ -71,13 +72,28 @@ run_launcher() {
   [ -d "$HOME/.cache/rclone" ]
 }
 
-@test "the launcher follows the XDG variables like the script" {
+@test "the launcher defaults are under the home folder, and it passes each folder to the image" {
+  unset CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR CLOUDSYNC_LOG_DIR
+  run_launcher status
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"-v $HOME/.config/cloudsync:$HOME/.config/cloudsync "* ]]
+  [[ "$call" == *"-v $HOME/.local/state/cloudsync:$HOME/.local/state/cloudsync "* ]]
+  [[ "$call" == *"-v $HOME/Library/Logs/cloudsync:$HOME/Library/Logs/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_CONFIG_DIR=$HOME/.config/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_STATE_DIR=$HOME/.local/state/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_LOG_DIR=$HOME/Library/Logs/cloudsync "* ]]
+}
+
+@test "the launcher follows the XDG variables for its folders" {
   export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg-config"
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/xdg-cache"
-  unset CLOUDSYNC_CONFIG_DIR
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/xdg-state"
+  unset CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR
   run_launcher status
   call="$(cat "$TOOLS_LOG")"
   [[ "$call" == *"-v $XDG_CONFIG_HOME/cloudsync:$XDG_CONFIG_HOME/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_CONFIG_DIR=$XDG_CONFIG_HOME/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_STATE_DIR=$XDG_STATE_HOME/cloudsync "* ]]
   [[ "$call" == *"-v $XDG_CONFIG_HOME/rclone:$XDG_CONFIG_HOME/rclone "* ]]
   [[ "$call" == *"-v $XDG_CACHE_HOME/rclone:$XDG_CACHE_HOME/rclone "* ]]
 }

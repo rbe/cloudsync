@@ -28,9 +28,7 @@
                              #   auto = only for non-interactive (launchd) runs
                              #   always = also for manual runs | never = off
 
-# --- paths (normally leave unset; OS defaults are used automatically) --------
-# Defaults: config ~/.config/cloudsync, state ~/.local/state/cloudsync,
-#           logs ~/Library/Logs/cloudsync.
-#CLOUDSYNC_CONFIG_DIR="$HOME/.config/cloudsync"
-#CLOUDSYNC_LOG_DIR="$HOME/Library/Logs/cloudsync"
-#CLOUDSYNC_STATE_DIR="$HOME/.local/state/cloudsync"
+# --- folders -----------------------------------------------------------------
+# The launcher sets the folders before it starts the image, so this file cannot
+# change them. Set CLOUDSYNC_CONFIG_DIR, CLOUDSYNC_STATE_DIR, or CLOUDSYNC_LOG_DIR
+# in the environment of the launcher instead.
