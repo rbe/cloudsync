@@ -13,6 +13,8 @@
 #   exit-code        the exit status of a real run (default 0)
 #   lsf-<path>       the output of `rclone lsf`, with / and : in the path as _
 #   lsjson-<path>    the output of `rclone lsjson`, with / and : in the path as _
+#   sleep-seconds    a real run sleeps this long after it wrote the log (a hung rclone)
+#   ignore-term      with sleep-seconds, the sleeping run ignores SIGTERM
 #   purge-exit-code  the exit status of `rclone purge` (default 0)
 set -u
 
@@ -78,6 +80,8 @@ lsf)
     answer dry-run-output
   else
     if [ -n "$log" ]; then answer log-lines >"$log"; fi
+    if [ -f "$dir/ignore-term" ]; then trap '' TERM; fi
+    if [ -f "$dir/sleep-seconds" ]; then exec sleep "$(cat "$dir/sleep-seconds")"; fi
     if [ -f "$dir/exit-code" ]; then exit "$(cat "$dir/exit-code")"; fi
   fi
   ;;
