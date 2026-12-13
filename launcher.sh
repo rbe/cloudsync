@@ -32,6 +32,15 @@ jobs_file="$config_dir/jobs.tsv"
 
 mkdir -p "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
 
+# The names of the stale jobs that the last run all of the script wrote to the
+# file stale-jobs of the state folder, as the text " Stale jobs: a b." Nothing
+# when the file is missing or empty. A quote or backslash is removed, because
+# the text goes into an AppleScript string.
+stale_note() {
+  [ -s "$state_dir/stale-jobs" ] || return 0
+  printf ' Stale jobs: %s.' "$(sed 's/["\\]//g' "$state_dir/stale-jobs" | tr '\n' ' ' | sed 's/ *$//')"
+}
+
 # The value of a name in the config file, or $2 when the file has none. The
 # config file is sourced as bash by the script, and the launcher reads only the
 # simple form NAME=value (quotes allowed), the last line that sets it.
@@ -53,7 +62,7 @@ notify_failure() {
   always) ;;
   *) [ ! -t 1 ] || return 0 ;;
   esac
-  osascript -e "display notification \"$1 failed with status $2. See: $name logs\" with title \"$name\"" >/dev/null 2>&1 || true
+  osascript -e "display notification \"$1 failed with status $2.${3:-} See: $name logs\" with title \"$name\"" >/dev/null 2>&1 || true
 }
 
 # A scheduled run has no terminal, so a failure before the image starts must
@@ -396,7 +405,11 @@ run | dry | resync)
   prefetch "$@"
   status=0
   run_container "" "$command" "$@" || status=$?
-  [ "$status" -eq 0 ] || notify_failure "$name $command" "$status"
+  if [ "$status" -ne 0 ]; then
+    note=""
+    [ "$command $(target_of "$@")" != "run all" ] || note="$(stale_note)"
+    notify_failure "$name $command" "$status" "$note"
+  fi
   exit "$status"
   ;;
 *)

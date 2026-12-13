@@ -18,6 +18,11 @@
                              # stops it, records "timeout", and the run fails. 0 = no limit
 #RUNTIME_KILL_GRACE=30       # seconds between the TERM and the KILL of a stopped command
 
+# --- stale jobs --------------------------------------------------------------
+#STALE_HOURS=48              # a job is STALE when its last ok result is older than this many
+                             # hours, or it never succeeded. "cloudsync run all" then exits
+                             # with status 1, so the launcher notifies. 0 = off
+
 # --- log / state housekeeping ------------------------------------------------
 #AUTO_CLEAN=1                # 1 = prune logs automatically after each run/dry, 0 = off
 #LOG_RETENTION_DAYS=30       # delete per-run logs older than this many days
