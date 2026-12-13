@@ -72,3 +72,10 @@ PUBLISH_PREPARE = $(THIS_MAKE) --no-print-directory image
 
 include .claude/skills/r-github-pipeline/sdlc.mk
 include .claude/skills/r-shell/shell.mk
+
+# Project targets.
+
+.PHONY: clean
+
+clean: ## Remove build/
+	rm -rf build
