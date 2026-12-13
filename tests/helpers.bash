@@ -39,22 +39,25 @@ write_jobs() {
   done
 }
 
-# The folder where rclone keeps the bisync listings on this system.
+# The folder that cloudsync passes to rclone bisync as --workdir.
 bisync_workdir() {
-  case "$(uname -s)" in
-  Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
-  *) printf '%s/.cache/rclone/bisync' "$HOME" ;;
-  esac
+  printf '%s/bisync' "$CLOUDSYNC_STATE_DIR"
+}
+
+# The default folder of rclone in the image, where the listings were before.
+old_bisync_workdir() {
+  printf '%s/.cache/rclone/bisync' "$HOME"
 }
 
 # Make both listing files of a bisync job exist. The paths are the resolved
-# source and destination of the job, such as /srv/a and /srv/b.
+# source and destination of the job, such as /srv/a and /srv/b. $3 is the
+# folder, bisync_workdir by default.
 write_bisync_baseline() {
-  local base
-  base="$(bisync_workdir)/$(canonical_path "$1")..$(canonical_path "$2")"
-  mkdir -p "$(bisync_workdir)"
-  : >"$base.path1.lst"
-  : >"$base.path2.lst"
+  local dir="${3:-$(bisync_workdir)}" base
+  base="$dir/$(canonical_path "$1")..$(canonical_path "$2")"
+  mkdir -p "$dir"
+  printf 'listing of %s\n' "$1" >"$base.path1.lst"
+  printf 'listing of %s\n' "$2" >"$base.path2.lst"
 }
 
 # rclone names a listing file after the path with each slash as an underscore.

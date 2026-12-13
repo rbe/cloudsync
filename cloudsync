@@ -562,6 +562,10 @@ _do_job() {
 # True when the bisync job has its baseline. Otherwise it names resync.
 bisync_ready() {
   local name="$1" bstat
+  migrate_bisync_listings "$name" "$2" "$3" || {
+    err "[$name] cannot copy the bisync listings to $(bisync_workdir)"
+    return 1
+  }
   _bisync_baseline_stat "$2" "$3"
   bstat=$?
   case "$bstat" in
@@ -604,12 +608,15 @@ job_command() {
     # Keep overwritten/deleted files in a backup dir, and exclude that dir from
     # the transfer so it never overlaps the destination (fatal for remote-root
     # dests like 'Filen:') and is never re-synced/deleted between clouds.
-    JOB_CMD=(rclone sync "$src" "$dst" --backup-dir "$(backup_dir_for "$name" "$dst")"
-    "${BACKUP_EXCLUDE[@]}"
-    --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    local backup_dir
+    backup_dir="$(backup_dir_for "$name" "$dst")"
+    JOB_CMD=(rclone sync "$src" "$dst" --backup-dir "$backup_dir" "${BACKUP_EXCLUDE[@]}"
+      --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
     ;;
   bisync)
-    JOB_CMD=(rclone bisync "$src" "$dst" --resilient --recover
+    local workdir
+    workdir="$(bisync_workdir)"
+    JOB_CMD=(rclone bisync "$src" "$dst" --workdir "$workdir" --resilient --recover
       --conflict-resolve newer --conflict-loser pathname
       --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
     [ "$resync" = 1 ] && JOB_CMD+=(--resync)
@@ -733,27 +740,55 @@ cmd_logs() {
   tail -f "$latest"
 }
 
-# rclone bisync listings (macOS: ~/Library/Caches/rclone/bisync).
-_bisync_workdir() {
-  case "$(uname -s)" in
-  Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
-  *) printf '%s/rclone/bisync' "${XDG_CACHE_HOME:-$HOME/.cache}" ;;
-  esac
-}
+# The folder of the bisync listings. cloudsync passes it to rclone bisync as
+# --workdir, so the check of the baseline reads the folder that rclone writes.
+# It is in the state folder, which the launcher mounts.
+bisync_workdir() { printf '%s/bisync' "$STATE_DIR"; }
+
+# The default folder of rclone in the image, where the listings were before
+# cloudsync passed --workdir. migrate_bisync_listings copies them from here.
+bisync_old_workdir() { printf '%s/rclone/bisync' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
 
 # Approximate rclone CanonicalPath: trim slashes, replace [\s\/:*?] with _.
 _bisync_canon() {
   printf '%s' "$1" | sed -E 's#^[\\/]+##; s#[\\/]+$##; s#[\\/:*?[:space:]]#_#g'
 }
 
+# The listing files of a job, without the suffix. $1=workdir $2=src $3=dst
+bisync_listing_base() {
+  printf '%s/%s..%s' "$1" "$(_bisync_canon "$2")" "$(_bisync_canon "$3")"
+}
+
 # 0 = both .path1.lst and .path2.lst exist; 2 = .lst-err; 1 = missing.
+# $1=src $2=dst $3=workdir (default: bisync_workdir)
 _bisync_baseline_stat() {
-  local src="$1" dst="$2" wd base
-  wd="$(_bisync_workdir)"
-  base="$wd/$(_bisync_canon "$src")..$(_bisync_canon "$dst")"
+  local base
+  base="$(bisync_listing_base "${3:-$(bisync_workdir)}" "$1" "$2")"
   if [ -f "$base.path1.lst" ] && [ -f "$base.path2.lst" ]; then return 0; fi
   if [ -f "$base.path1.lst-err" ] || [ -f "$base.path2.lst-err" ]; then return 2; fi
   return 1
+}
+
+# Copy the listings of a job from the old default folder of rclone to the
+# workdir, once: only when the workdir has no listing of the job and the old
+# folder has the baseline or its error state. The old files stay. A copy
+# keeps the baseline of an existing job, so a scheduled run needs no resync,
+# which could bring back files that were deleted on one side.
+migrate_bisync_listings() {
+  local name="$1" src="$2" dst="$3" old new suffix status
+  _bisync_baseline_stat "$src" "$dst"
+  status=$?
+  [ "$status" -eq 1 ] || return 0 # the workdir has listings of the job
+  _bisync_baseline_stat "$src" "$dst" "$(bisync_old_workdir)"
+  status=$?
+  [ "$status" -ne 1 ] || return 0 # the old folder has none either
+  old="$(bisync_listing_base "$(bisync_old_workdir)" "$src" "$dst")"
+  new="$(bisync_listing_base "$(bisync_workdir)" "$src" "$dst")"
+  mkdir -p "$(bisync_workdir)" || return 1
+  for suffix in path1.lst path2.lst path1.lst-err path2.lst-err; do
+    if [ -f "$old.$suffix" ]; then cp -p "$old.$suffix" "$new.$suffix" || return 1; fi
+  done
+  info "[$name] copied the bisync listings from $(bisync_old_workdir) to $(bisync_workdir)"
 }
 
 _remote_listed() {
@@ -798,6 +833,11 @@ _doctor_job() {
   if [ "$mode" = bisync ]; then
     _bisync_baseline_stat "$rsrc" "$rdst"
     bstat=$?
+    if [ "$bstat" -eq 1 ]; then
+      _bisync_baseline_stat "$rsrc" "$rdst" "$(bisync_old_workdir)"
+      bstat=$?
+      [ "$bstat" -eq 1 ] || info "              listings in $(bisync_old_workdir); the next run copies them to $(bisync_workdir)"
+    fi
     if [ "$bstat" -eq 0 ]; then
       ok "              bisync baseline present"
     elif [ "$bstat" -eq 2 ]; then

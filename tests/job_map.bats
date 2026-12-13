@@ -142,6 +142,32 @@ setup() {
   grep -q '^bisync /srv/a /srv/b .*--dry-run' "$CALLS"
 }
 
+@test "a bisync run passes the workdir in the state folder to rclone" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  write_bisync_baseline /srv/a /srv/b
+  run_cloudsync dry sync2
+  [ "$status" -eq 0 ]
+  grep -qF "bisync /srv/a /srv/b --workdir $CLOUDSYNC_STATE_DIR/bisync " "$CALLS"
+  run_cloudsync resync sync2
+  [ "$(grep -c -- "--workdir $CLOUDSYNC_STATE_DIR/bisync " "$CALLS")" -eq 2 ]
+}
+
+@test "a run copies the listings from the old rclone folder once and keeps them there" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  write_bisync_baseline /srv/a /srv/b "$(old_bisync_workdir)"
+  run_cloudsync run sync2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"copied the bisync listings"* ]]
+  [ "$(cat "$(bisync_workdir)/srv_a..srv_b.path1.lst")" = "listing of /srv/a" ]
+  [ "$(cat "$(bisync_workdir)/srv_a..srv_b.path2.lst")" = "listing of /srv/b" ]
+  [ -f "$(old_bisync_workdir)/srv_a..srv_b.path1.lst" ]
+  printf 'newer\n' >"$(bisync_workdir)/srv_a..srv_b.path1.lst"
+  run_cloudsync run sync2
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"copied the bisync listings"* ]]
+  [ "$(cat "$(bisync_workdir)/srv_a..srv_b.path1.lst")" = "newer" ]
+}
+
 @test "resync passes --resync to rclone bisync without a baseline" {
   write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
   run_cloudsync resync sync2

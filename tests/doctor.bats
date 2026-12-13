@@ -56,6 +56,16 @@ setup() {
   [[ "$output" == *"bisync baseline present"* ]]
 }
 
+@test "doctor accepts a baseline in the old rclone folder, names the copy, and copies nothing" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  write_bisync_baseline /srv/a /srv/b "$(old_bisync_workdir)"
+  run_cloudsync doctor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the next run copies them to $CLOUDSYNC_STATE_DIR/bisync"* ]]
+  [[ "$output" == *"bisync baseline present"* ]]
+  [ ! -e "$(bisync_workdir)" ]
+}
+
 @test "doctor changes nothing" {
   write_jobs 'photos\tsync\t/src\tNx:Photos'
   run_cloudsync doctor

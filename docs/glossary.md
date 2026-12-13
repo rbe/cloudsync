@@ -6,7 +6,7 @@ Each row is one term that the user and the agents use for one thing. `r-record` 
 | --- | --- | --- |
 | ADR | An architecture decision record: one file that states a rule for every change, with the reason. | `docs/adr/` |
 | backup folder | The folder `.cloudsync-backups` on a destination. It keeps the files that a `sync` job overwrote or deleted. | `cloudsync` |
-| bisync baseline | The two listing files that rclone keeps for a `bisync` job after `cloudsync resync <job>`. | `cloudsync` |
+| bisync baseline | The two listing files that rclone keeps for a `bisync` job after `cloudsync resync <job>`, in the folder `bisync` of the state folder. | `cloudsync` |
 | Full Disk Access | The macOS permission that lets a program read iCloud Drive files. It belongs to the process of the Podman machine that runs the image. | none |
 | job | One line of the job map: a name, a mode, a source, a destination, and optional rclone flags. | `examples/jobs.tsv` |
 | job map | The file `jobs.tsv` in the config folder. It is TAB-separated and holds one job on each line. | `examples/jobs.tsv` |

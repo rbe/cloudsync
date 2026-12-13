@@ -135,7 +135,7 @@ setup() {
   write_bisync_baseline /srv/a /srv/b
   run_cloudsync run sync2
   [ "$status" -eq 0 ]
-  [[ "$(rclone_writes)" == "bisync /srv/a /srv/b --resilient --recover --conflict-resolve newer"* ]]
+  [[ "$(rclone_writes)" == "bisync /srv/a /srv/b --workdir $CLOUDSYNC_STATE_DIR/bisync --resilient --recover --conflict-resolve newer"* ]]
 }
 
 @test "a real run records ok with the detail from the log" {
