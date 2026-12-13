@@ -10,3 +10,5 @@ build/
 
 # The memory files of the owner's agent tool stay on the machine.
 .claude/memory/
+docs/adr/index.toon
+docs/requirements-index.toon

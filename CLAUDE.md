@@ -10,7 +10,7 @@ The script `cloudsync` is bash, not POSIX `sh`, and it targets bash 3.2, the sys
 
 This project ships as the container image `ghcr.io/rbe/cloudsync`, with a manual publish, and `make install` writes the launcher `~/.local/bin/cloudsync` from `launcher.sh`. The launcher runs the image and does the macOS steps ([ADR-0007](docs/adr/ADR-0007.md)). It publishes no package and no GitHub release. `.github/workflows/ci.yml` runs the gates and updates the skills, and [`docs/pipeline-rules.md`](docs/pipeline-rules.md) holds its facts. The skills are installed with APM from `apm.yml`, and `apm.lock.yaml` pins the commit of `rbe/ralfskills`.
 
-In-progress work is a row in `docs/ROADMAP.md`. A defect and an open question are rows there too. An architecture or development rule is an ADR in `docs/adr/`. Work for later is a file in `docs/proposals/`. A started slice is a file in `docs/history/`. A test names the ADR it proves with `id:`. An id in a document is a link. `make links` writes the links.
+In-progress work is a file in `docs/roadmap/`, one for each row. A defect and an open question are rows there too. An architecture or development rule is an ADR in `docs/adr/`. Work for later is a file in `docs/proposals/`. A started slice is a file in `docs/history/`. A test names the ADR it proves with `id:`. An id in a document is a link. `make links` writes the links.
 
 The general rules, the Agents section, and the communication contract stand once, in `rules.md` of `r-project-setup`. The next line imports that file. Do not copy it here.
 
