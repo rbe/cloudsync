@@ -1,6 +1,9 @@
 # id: ADR-0007
+# id: ADR-0006
 
 load helpers
+
+bats_require_minimum_version 1.5.0
 
 # The launcher is launcher.sh with the placeholders that make install fills in.
 # Every tool of the Mac and Podman itself are fakes that record their calls in
@@ -30,17 +33,24 @@ setup() {
 
 # podman: `image exists` succeeds. `run ... prefetch-paths` prints the file
 # prefetch-answer. Any other `run` exits with the number in the file podman-exit.
+# The call is one line in $TOOLS_LOG: a newline in an argument becomes |.
 write_fake_podman() {
   cat >"$FAKES/podman" <<FAKE
 #!/bin/sh
 if [ "\$1 \$2" = "image exists" ]; then exit 0; fi
-printf '%s\n' "podman \$*" >>"$TOOLS_LOG"
+printf '%s\n' "podman \$*" | tr '\n' '|' | sed 's/|\$/\n/' >>"$TOOLS_LOG"
 case " \$* " in
 *" prefetch-paths "*) cat "$BATS_TEST_TMPDIR/prefetch-answer" 2>/dev/null; exit 0 ;;
 esac
 if [ -f "$BATS_TEST_TMPDIR/podman-exit" ]; then exit "\$(cat "$BATS_TEST_TMPDIR/podman-exit")"; fi
 FAKE
   chmod 755 "$FAKES/podman"
+}
+
+# A job map with one @prefetch job, so run, dry, and resync ask the image.
+write_prefetch_jobs() {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf 'photos\tcopy\tiCloudAll\tNx:p\t@prefetch\n' >"$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
 }
 
 run_launcher() {
@@ -59,8 +69,16 @@ run_launcher() {
   [[ "$call" == *"-v $HOME/.config/rclone:$HOME/.config/rclone "* ]]
   [[ "$call" == *"-v $HOME/.cache/rclone:$HOME/.cache/rclone "* ]]
   [[ "$call" == *"-e HOME=$HOME "* ]]
-  [[ "$call" == *"-e CLOUDSYNC_CONTAINER=1 "* ]]
   [[ "$call" == *" localhost/cloudsync:local status" ]]
+}
+
+@test "the launcher names each mounted folder in CLOUDSYNC_MOUNTS" {
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR" "$BATS_TEST_TMPDIR/pictures"
+  printf '%s\n%s\n' "$BATS_TEST_TMPDIR/pictures" "$BATS_TEST_TMPDIR/missing" >"$CLOUDSYNC_CONFIG_DIR/mounts"
+  run_launcher status
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"-e CLOUDSYNC_MOUNTS=$CLOUDSYNC_CONFIG_DIR|$CLOUDSYNC_STATE_DIR|$CLOUDSYNC_LOG_DIR|$HOME/.config/rclone|$HOME/.cache/rclone|$ICLOUD|$BATS_TEST_TMPDIR/pictures "* ]]
+  [[ "$call" != *"missing"* ]]
 }
 
 @test "the launcher creates the missing folders" {
@@ -72,13 +90,28 @@ run_launcher() {
   [ -d "$HOME/.cache/rclone" ]
 }
 
-@test "the launcher follows the XDG variables like the script" {
+@test "the launcher defaults are under the home folder, and it passes each folder to the image" {
+  unset CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR CLOUDSYNC_LOG_DIR
+  run_launcher status
+  call="$(cat "$TOOLS_LOG")"
+  [[ "$call" == *"-v $HOME/.config/cloudsync:$HOME/.config/cloudsync "* ]]
+  [[ "$call" == *"-v $HOME/.local/state/cloudsync:$HOME/.local/state/cloudsync "* ]]
+  [[ "$call" == *"-v $HOME/Library/Logs/cloudsync:$HOME/Library/Logs/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_CONFIG_DIR=$HOME/.config/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_STATE_DIR=$HOME/.local/state/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_LOG_DIR=$HOME/Library/Logs/cloudsync "* ]]
+}
+
+@test "the launcher follows the XDG variables for its folders" {
   export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg-config"
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/xdg-cache"
-  unset CLOUDSYNC_CONFIG_DIR
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/xdg-state"
+  unset CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR
   run_launcher status
   call="$(cat "$TOOLS_LOG")"
   [[ "$call" == *"-v $XDG_CONFIG_HOME/cloudsync:$XDG_CONFIG_HOME/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_CONFIG_DIR=$XDG_CONFIG_HOME/cloudsync "* ]]
+  [[ "$call" == *"-e CLOUDSYNC_STATE_DIR=$XDG_STATE_HOME/cloudsync "* ]]
   [[ "$call" == *"-v $XDG_CONFIG_HOME/rclone:$XDG_CONFIG_HOME/rclone "* ]]
   [[ "$call" == *"-v $XDG_CACHE_HOME/rclone:$XDG_CACHE_HOME/rclone "* ]]
 }
@@ -106,6 +139,7 @@ run_launcher() {
 
 @test "run asks the image for the paths, runs brctl on each, then runs the job" {
   fake_tool brctl "$FAKES"
+  write_prefetch_jobs
   printf '%s\n%s\n' "$ICLOUD" "$ICLOUD/com~apple~CloudDocs/Docs" >"$BATS_TEST_TMPDIR/prefetch-answer"
   run_launcher run photos --force
   [ "$status" -eq 0 ]
@@ -118,11 +152,24 @@ run_launcher() {
 
 @test "dry and resync prefetch too" {
   fake_tool brctl "$FAKES"
+  write_prefetch_jobs
   printf '%s\n' "$ICLOUD" >"$BATS_TEST_TMPDIR/prefetch-answer"
   run_launcher dry all
   run_launcher resync photos
   [ "$(grep -c '^brctl download' "$TOOLS_LOG")" -eq 2 ]
   [[ "$(grep -c 'prefetch-paths' "$TOOLS_LOG")" -eq 2 ]]
+}
+
+@test "without @prefetch in a job line, run starts only the container of the run" {
+  fake_tool brctl "$FAKES"
+  mkdir -p "$CLOUDSYNC_CONFIG_DIR"
+  printf '# old\tcopy\tiCloudAll\tNx:p\t@prefetch\nphotos\tcopy\t/src\tNx:p\n' >"$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
+  printf '%s\n' "$ICLOUD" >"$BATS_TEST_TMPDIR/prefetch-answer"
+  run_launcher run all
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^podman' "$TOOLS_LOG")" -eq 1 ]
+  [ "$(grep -c 'prefetch-paths' "$TOOLS_LOG")" -eq 0 ]
+  [ "$(grep -c '^brctl' "$TOOLS_LOG")" -eq 0 ]
 }
 
 @test "a command that is not run, dry, or resync starts no brctl" {
@@ -241,4 +288,38 @@ run_launcher() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"cloudsync: no image. Run make image in the checkout of cloudsync"* ]]
   ! grep -q 'podman run' "$TOOLS_LOG"
+}
+
+@test "a scheduled run without an image sends the failure notification" {
+  fake_tool osascript "$FAKES"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in image|pull) exit 1 ;; esac' >"$FAKES/podman"
+  chmod 755 "$FAKES/podman"
+  run_launcher run all
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cloudsync: no image."* ]]
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 1"* ]]
+}
+
+@test "a scheduled run without podman exits 127 and sends the failure notification" {
+  fake_tool osascript "$FAKES"
+  rm "$FAKES/podman"
+  PATH="$FAKES:/usr/bin:/bin" run -127 "$LAUNCHER" run all
+  [[ "$output" == *"podman is not installed or not in PATH"* ]]
+  [[ "$(grep '^osascript' "$TOOLS_LOG")" == *"cloudsync run failed with status 127"* ]]
+}
+
+@test "a command other than run, dry, or resync without podman sends no notification" {
+  fake_tool osascript "$FAKES"
+  rm "$FAKES/podman"
+  PATH="$FAKES:/usr/bin:/bin" run -127 "$LAUNCHER" status
+  [ "$(grep -c '^osascript' "$TOOLS_LOG")" -eq 0 ]
+}
+
+@test "the agent PATH names the folder of the current podman and the Podman installer folder" {
+  run_launcher schedule install hourly
+  [ "$status" -eq 0 ]
+  plist="$HOME/Library/LaunchAgents/com.user.cloudsync.plist"
+  path_line="$(grep -A1 '<key>PATH</key>' "$plist" | tr -d '\n')"
+  [[ "$path_line" == *"<string>$FAKES:"* ]]
+  [[ "$path_line" == *":/opt/podman/bin:"* ]]
 }

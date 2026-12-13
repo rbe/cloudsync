@@ -19,6 +19,25 @@ setup() {
   [[ "$output" == *"ABORTED"* ]]
 }
 
+@test "a sync from a source that rclone cannot read to the end aborts" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf '/src\n' >"$FAKE_RCLONE_DIR/unreadable-paths"
+  run_cloudsync run photos
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ABORT"*"lists 0 files (empty or unreadable)"* ]]
+  [ -z "$(rclone_writes)" ]
+}
+
+@test "the empty-source check stops at the first file of a large source and lets the sync run" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  : >"$FAKE_RCLONE_DIR/many-files"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+  grep -q '^lsf /src --recursive --files-only --exclude /.cloudsync-backups/\*\*' "$CALLS"
+  ! grep -q '^size ' "$CALLS"
+  [[ "$(rclone_writes)" == "sync /src Nx:Photos"* ]]
+}
+
 @test "a sync that would delete more than MAX_DELETE files aborts" {
   write_jobs 'photos\tsync\t/src\tNx:Photos'
   printf 'Deleted: 60 (files), 0 (dirs)\n' >"$FAKE_RCLONE_DIR/dry-run-output"
@@ -116,7 +135,7 @@ setup() {
   write_bisync_baseline /srv/a /srv/b
   run_cloudsync run sync2
   [ "$status" -eq 0 ]
-  [[ "$(rclone_writes)" == "bisync /srv/a /srv/b --resilient --recover --conflict-resolve newer"* ]]
+  [[ "$(rclone_writes)" == "bisync /srv/a /srv/b --workdir $CLOUDSYNC_STATE_DIR/bisync --resilient --recover --conflict-resolve newer"* ]]
 }
 
 @test "a real run records ok with the detail from the log" {
@@ -126,6 +145,18 @@ setup() {
   [ "$status" -eq 0 ]
   run_cloudsync status
   [[ "$output" == *"photos"*"OK"*"1.5 KiB"* ]]
+}
+
+@test "the recorded detail names the deletions and the errors of the last stats block" {
+  write_jobs 'photos\tcopy\t/src\t/dst'
+  {
+    printf 'Transferred:   1 KiB / 1 KiB, 100%%, 0 B/s, ETA -\nErrors: 0\nDeleted: 0 (files), 0 (dirs)\n'
+    printf '2026/01/01 03:00:00 INFO  :\nTransferred:   1.5 KiB / 1.5 KiB, 100%%, 0 B/s, ETA -\n'
+    printf 'Errors:                 2 (retrying may help)\nDeleted:        3 (files), 0 (dirs)\n'
+  } >"$FAKE_RCLONE_DIR/log-lines"
+  run_cloudsync run photos
+  [ "$status" -eq 0 ]
+  [ "$(cut -f5 "$CLOUDSYNC_STATE_DIR/status/photos")" = "1.5 KiB / 1.5 KiB, 3 deleted, 2 errors" ]
 }
 
 @test "a failed rclone run exits 1 and records failed" {
@@ -201,6 +232,61 @@ setup() {
   run_cloudsync list backups
   [ "$status" -eq 0 ]
   [[ "$output" == *"photos"*"20260101-000000"*"Nx:.cloudsync-backups/photos/20260101-000000"* ]]
+}
+
+@test "list backups sums the sizes of each snapshot from one listing of the base" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20260101-000000/\n20260102-000000/\n20260103-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  {
+    printf '[\n'
+    printf '{"Path":"photos/20260101-000000/a","Name":"a","Size":1500,"IsDir":false},\n'
+    printf '{"Path":"photos/20260101-000000/sub/b \\"q\\".txt","Name":"b","Size":3000000,"IsDir":false},\n'
+    printf '{"Path":"photos/20260102-000000/c","Name":"c","Size":12,"IsDir":false}\n'
+    printf ']\n'
+  } >"$FAKE_RCLONE_DIR/lsjson-Nx_.cloudsync-backups"
+  run_cloudsync list backups
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ 20260101-000000\ +[0-9]+d\ +2.862\ MiB ]]
+  [[ "$output" =~ 20260102-000000\ +[0-9]+d\ +12\ B ]]
+  [[ "$output" =~ 20260103-000000\ +[0-9]+d\ +0\ B ]]
+  [ "$(grep -c '^lsjson -R --files-only' "$CALLS")" -eq 1 ]
+  ! grep -q '^size ' "$CALLS"
+}
+
+@test "clean backups --keep keeps the newest snapshots of each job from the one listing" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos' 'docs\tsync\t/d\tNx:Docs'
+  printf 'photos/\ndocs/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20260101-000000/\n20260103-000000/\n20260102-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  printf '20250101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_docs"
+  run_cloudsync clean backups --keep 2
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^purge ' "$CALLS")" -eq 1 ]
+  grep -qx 'purge Nx:.cloudsync-backups/photos/20260101-000000' "$CALLS"
+  [ "$(grep -c '^lsf --dirs-only Nx:.cloudsync-backups/photos' "$CALLS")" -eq 1 ]
+}
+
+@test "clean backups with a --keep or --days that is no number purges nothing and exits 1" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20200101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  run_cloudsync clean backups --keep two
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--keep needs a whole number"* ]]
+  run_cloudsync clean backups --days ninety
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--days needs a whole number"* ]]
+  ! grep -q '^purge ' "$CALLS"
+}
+
+@test "clean backups exits 1 and names the snapshot when a purge fails" {
+  write_jobs 'photos\tsync\t/src\tNx:Photos'
+  printf 'photos/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups"
+  printf '20200101-000000/\n' >"$FAKE_RCLONE_DIR/lsf-Nx_.cloudsync-backups_photos"
+  printf '1\n' >"$FAKE_RCLONE_DIR/purge-exit-code"
+  run_cloudsync clean backups --days 30
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"purge failed: Nx:.cloudsync-backups/photos/20200101-000000"* ]]
 }
 
 @test "list backups says so when there is none" {

@@ -2,11 +2,18 @@
 # A stand-in for rclone. It records each call in $FAKE_RCLONE_DIR/calls and
 # answers from files that the test writes into $FAKE_RCLONE_DIR:
 #   remotes          the output of `rclone listremotes`
-#   empty-paths      one path on each line that `rclone size` counts as empty
+#   empty-paths      one path on each line where `rclone lsf --files-only`
+#                    lists no file
+#   unreadable-paths one path on each line where `rclone lsf --files-only`
+#                    lists one file, then fails on a folder it may not read
+#   many-files       when it exists, `rclone lsf --files-only` lists 100000
+#                    files for any other path, so head ends it with SIGPIPE
 #   dry-run-output   the output of a call with --dry-run
 #   log-lines        the text that a real run writes to its --log-file
 #   exit-code        the exit status of a real run (default 0)
 #   lsf-<path>       the output of `rclone lsf`, with / and : in the path as _
+#   lsjson-<path>    the output of `rclone lsjson`, with / and : in the path as _
+#   purge-exit-code  the exit status of `rclone purge` (default 0)
 set -u
 
 dir="${FAKE_RCLONE_DIR:?}"
@@ -43,14 +50,26 @@ version)
 listremotes)
   answer remotes
   ;;
-size)
-  if [ -f "$dir/empty-paths" ] && grep -Fxq -- "$path" "$dir/empty-paths"; then
-    echo '{"count":0,"bytes":0}'
-  else
-    echo '{"count":5,"bytes":10}'
-  fi
+lsjson)
+  last="${*: -1}"
+  answer "lsjson-$(printf '%s' "$last" | tr '/:' '__')"
+  ;;
+purge)
+  if [ -f "$dir/purge-exit-code" ]; then exit "$(cat "$dir/purge-exit-code")"; fi
   ;;
 lsf)
+  case " $* " in
+  *" --files-only "*)
+    if [ -f "$dir/empty-paths" ] && grep -Fxq -- "$path" "$dir/empty-paths"; then exit 0; fi
+    if [ -f "$dir/unreadable-paths" ] && grep -Fxq -- "$path" "$dir/unreadable-paths"; then
+      echo "a/readable.txt"
+      echo "ERROR : b: error listing: permission denied" >&2
+      exit 6
+    fi
+    if [ -f "$dir/many-files" ]; then seq 1 100000 | sed 's/^/file-/'; else echo "file-1"; fi
+    exit
+    ;;
+  esac
   last="${*: -1}"
   answer "lsf-$(printf '%s' "$last" | tr '/:' '__')"
   ;;

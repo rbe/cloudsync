@@ -17,25 +17,32 @@ setup() {
 
 @test "cloudsync creates the config, log, state, and lock folders" {
   rm -rf "$CLOUDSYNC_CONFIG_DIR"
-  run_cloudsync help
+  run_cloudsync status
   [ -d "$CLOUDSYNC_CONFIG_DIR" ]
   [ -d "$CLOUDSYNC_LOG_DIR" ]
   [ -d "$CLOUDSYNC_STATE_DIR/locks" ]
 }
 
-@test "the XDG variables set the config and state folders when no CLOUDSYNC variable is set" {
-  unset CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR
-  XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg-config" XDG_STATE_HOME="$BATS_TEST_TMPDIR/xdg-state" run_cloudsync help
-  [[ "$output" == *"jobs map : $BATS_TEST_TMPDIR/xdg-config/cloudsync/jobs.tsv"* ]]
-  [ -d "$BATS_TEST_TMPDIR/xdg-state/cloudsync/locks" ]
+@test "without a CLOUDSYNC folder variable a command exits 1, names the variable, and creates nothing" {
+  unset CLOUDSYNC_STATE_DIR
+  rm -rf "$CLOUDSYNC_CONFIG_DIR"
+  run_cloudsync status
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not set: CLOUDSYNC_STATE_DIR"* ]]
+  [[ "$output" == *"through the launcher"* ]]
+  [ ! -e "$CLOUDSYNC_CONFIG_DIR" ]
+  [ ! -e "$HOME/.local/state" ]
+  [ ! -e "$HOME/.config" ]
+  [ ! -e "$HOME/Library" ]
 }
 
-@test "the defaults are under the home folder" {
+@test "help works without the folder variables and names them" {
   unset CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR CLOUDSYNC_LOG_DIR
   run_cloudsync help
-  [[ "$output" == *"jobs map : $HOME/.config/cloudsync/jobs.tsv"* ]]
-  [[ "$output" == *"logs     : $HOME/Library/Logs/cloudsync"* ]]
-  [ -d "$HOME/.local/state/cloudsync/locks" ]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"jobs map : <CLOUDSYNC_CONFIG_DIR>/jobs.tsv"* ]]
+  [[ "$output" == *"logs     : <CLOUDSYNC_LOG_DIR>"* ]]
+  [ ! -e "$HOME/.config" ]
 }
 
 @test "the config file replaces a default" {

@@ -12,13 +12,14 @@ setup_cloudsync() {
   export CLOUDSYNC_CONFIG_DIR="$BATS_TEST_TMPDIR/config"
   export CLOUDSYNC_STATE_DIR="$BATS_TEST_TMPDIR/state"
   export CLOUDSYNC_LOG_DIR="$BATS_TEST_TMPDIR/logs"
-  export CLOUDSYNC_BINDIR="$BATS_TEST_TMPDIR/userbin"
+  export FAKE_BIN="$BATS_TEST_TMPDIR/fake-bin"
+  export PATH="$FAKE_BIN:$PATH"
   export FAKE_RCLONE_DIR="$BATS_TEST_TMPDIR/fake-rclone"
-  unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME CLOUDSYNC_BIN EDITOR
-  mkdir -p "$HOME" "$CLOUDSYNC_BINDIR" "$CLOUDSYNC_CONFIG_DIR" "$FAKE_RCLONE_DIR"
-  cp "$BATS_TEST_DIRNAME/fake-rclone" "$CLOUDSYNC_BINDIR/rclone"
-  printf '#!/bin/bash\nexit 1\n' >"$CLOUDSYNC_BINDIR/fzf"
-  chmod 755 "$CLOUDSYNC_BINDIR/rclone" "$CLOUDSYNC_BINDIR/fzf"
+  unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME EDITOR
+  mkdir -p "$HOME" "$FAKE_BIN" "$CLOUDSYNC_CONFIG_DIR" "$FAKE_RCLONE_DIR"
+  cp "$BATS_TEST_DIRNAME/fake-rclone" "$FAKE_BIN/rclone"
+  printf '#!/bin/bash\nexit 1\n' >"$FAKE_BIN/fzf"
+  chmod 755 "$FAKE_BIN/rclone" "$FAKE_BIN/fzf"
   JOBS="$CLOUDSYNC_CONFIG_DIR/jobs.tsv"
   CALLS="$FAKE_RCLONE_DIR/calls"
   : >"$CALLS"
@@ -38,22 +39,25 @@ write_jobs() {
   done
 }
 
-# The folder where rclone keeps the bisync listings on this system.
+# The folder that cloudsync passes to rclone bisync as --workdir.
 bisync_workdir() {
-  case "$(uname -s)" in
-  Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
-  *) printf '%s/.cache/rclone/bisync' "$HOME" ;;
-  esac
+  printf '%s/bisync' "$CLOUDSYNC_STATE_DIR"
+}
+
+# The default folder of rclone in the image, where the listings were before.
+old_bisync_workdir() {
+  printf '%s/.cache/rclone/bisync' "$HOME"
 }
 
 # Make both listing files of a bisync job exist. The paths are the resolved
-# source and destination of the job, such as /srv/a and /srv/b.
+# source and destination of the job, such as /srv/a and /srv/b. $3 is the
+# folder, bisync_workdir by default.
 write_bisync_baseline() {
-  local base
-  base="$(bisync_workdir)/$(canonical_path "$1")..$(canonical_path "$2")"
-  mkdir -p "$(bisync_workdir)"
-  : >"$base.path1.lst"
-  : >"$base.path2.lst"
+  local dir="${3:-$(bisync_workdir)}" base
+  base="$dir/$(canonical_path "$1")..$(canonical_path "$2")"
+  mkdir -p "$dir"
+  printf 'listing of %s\n' "$1" >"$base.path1.lst"
+  printf 'listing of %s\n' "$2" >"$base.path2.lst"
 }
 
 # rclone names a listing file after the path with each slash as an underscore.

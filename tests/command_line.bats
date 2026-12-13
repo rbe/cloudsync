@@ -104,39 +104,13 @@ setup() {
   run_cloudsync setup --bogus
   [ "$status" -eq 1 ]
   [[ "$output" == *"setup: unknown flag '--bogus'"* ]]
-  [ ! -e "$CLOUDSYNC_BINDIR/cloudsync" ]
+  [ ! -e "$JOBS" ]
 }
 
 @test "setup with an extra argument exits 1" {
   run_cloudsync setup extra
   [ "$status" -eq 1 ]
   [[ "$output" == *"setup: unexpected arg 'extra'"* ]]
-}
-
-@test "schedule with an unknown subcommand exits 1" {
-  run_cloudsync schedule bogus
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"schedule: install"* ]]
-}
-
-@test "schedule install with a bad cadence exits 1" {
-  run_cloudsync schedule install fortnightly
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"bad cadence 'fortnightly'"* ]]
-}
-
-@test "schedule install hourly writes the agent file and schedule uninstall removes it" {
-  printf '#!/bin/bash\nexit 0\n' >"$CLOUDSYNC_BINDIR/launchctl"
-  chmod 755 "$CLOUDSYNC_BINDIR/launchctl"
-  run_cloudsync schedule install hourly
-  [ "$status" -eq 0 ]
-  plist="$HOME/Library/LaunchAgents/com.user.cloudsync.plist"
-  [ -f "$plist" ]
-  grep -q '<integer>3600</integer>' "$plist"
-  grep -q '<string>all</string>' "$plist"
-  run_cloudsync schedule uninstall
-  [ "$status" -eq 0 ]
-  [ ! -e "$plist" ]
 }
 
 @test "the menu exits 0 when the person cancels fzf" {

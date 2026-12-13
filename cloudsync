@@ -3,43 +3,33 @@
 # cloudsync — drive rclone syncs between iCloud, NextCloud, Filen (and OneDrive)
 # from a simple per-job map. See: cloudsync help
 #
-# Written for stock macOS bash 3.2 — no bash4-isms.
+# It runs in the container image ghcr.io/rbe/cloudsync. The launcher on the Mac
+# (launcher.sh) runs brctl, launchd, osascript, and the editor, and passes every
+# other command to the image.
+#
+# Written for bash 3.2 (ADR-0001) — no bash4-isms.
 # Empty-array expansions use ${arr[@]+"${arr[@]}"} so `set -u` is safe on 3.2.
 
 set -u
 set -o pipefail
 
-# ---------------------------------------------------------------------------
-# Locate the directory of this script, resolved through any leftover symlink.
-# Running from a git clone, that directory holds examples/. After setup, the
-# installed command is a copy in ~/.local/bin (the clone is not load-bearing).
-# Config/logs/state follow OS conventions (see below).
-# ---------------------------------------------------------------------------
-_src="${BASH_SOURCE[0]}"
-while [ -h "$_src" ]; do
-  _dir="$(cd -P "$(dirname "$_src")" >/dev/null 2>&1 && pwd)"
-  _src="$(readlink "$_src")"
-  case "$_src" in /*) ;; *) _src="$_dir/$_src" ;; esac
-done
-PROJECT_DIR="$(cd -P "$(dirname "$_src")" >/dev/null 2>&1 && pwd)"
+# The folder of this script. In a git clone it holds examples/. The image
+# names its examples folder with CLOUDSYNC_EXAMPLES_DIR.
+PROJECT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 
 # ---------------------------------------------------------------------------
-# Paths & defaults — standard OS locations (override via CLOUDSYNC_* env).
-#   config : $XDG_CONFIG_HOME/cloudsync   (~/.config/cloudsync)
-#   state  : $XDG_STATE_HOME/cloudsync    (~/.local/state/cloudsync)
-#   logs   : ~/Library/Logs/cloudsync     (macOS convention)
+# Folders. The launcher owns their defaults (ADR-0006): it mounts each folder
+# and always passes CLOUDSYNC_CONFIG_DIR, CLOUDSYNC_STATE_DIR, and
+# CLOUDSYNC_LOG_DIR. The script has no default of its own, so it cannot write
+# into a folder that the launcher did not mount. load_folders checks them.
 # ---------------------------------------------------------------------------
-CONFIG_DIR="${CLOUDSYNC_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cloudsync}"
+CONFIG_DIR="${CLOUDSYNC_CONFIG_DIR:-}"
 JOBS_FILE="$CONFIG_DIR/jobs.tsv"
 CONFIG_FILE="$CONFIG_DIR/config"
-LOG_DIR="${CLOUDSYNC_LOG_DIR:-$HOME/Library/Logs/cloudsync}"
-STATE_DIR="${CLOUDSYNC_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cloudsync}"
+LOG_DIR="${CLOUDSYNC_LOG_DIR:-}"
+STATE_DIR="${CLOUDSYNC_STATE_DIR:-}"
 LOCK_DIR="$STATE_DIR/locks"
 
-# In the container image (CLOUDSYNC_CONTAINER=1) the script runs no macOS tool:
-# the launcher on the Mac runs brctl, launchd, osascript, and the editor.
-IN_CONTAINER=0
-[ "${CLOUDSYNC_CONTAINER:-}" = 1 ] && IN_CONTAINER=1
 # Where the seed files of setup live: examples/ beside the script, or the
 # folder that the image names.
 EXAMPLES_DIR="${CLOUDSYNC_EXAMPLES_DIR:-$PROJECT_DIR/examples}"
@@ -56,7 +46,6 @@ TRANSFERS=6
 CHECKERS=12
 MAX_DELETE=50 # sync/bisync abort if a run would delete more than this many files
 BACKUP_ROOT_NAME=".cloudsync-backups"
-LAUNCHD_LABEL="com.user.cloudsync"
 FORCE=0 # set by 'run --force' to bypass the pre-flight safety gate
 
 # Log/state retention (override in $CONFIG_FILE)
@@ -65,43 +54,41 @@ LOG_RETENTION_DAYS=30      # delete per-run logs older than this many days
 LAUNCHD_LOG_MAX_LINES=2000 # cap the appended launchd.out/err logs to this many lines
 LOCK_STALE_HOURS=12        # remove orphaned lock dirs older than this (crashed runs)
 BACKUP_RETENTION_DAYS=90   # default age cutoff for 'backups clean' (sync backup-dir snapshots)
-NOTIFY=auto                # macOS notification on failure/abort: auto (non-interactive only) | always | never
-
-# Load user overrides if present
-# shellcheck source=/dev/null
-[ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
-
-# User-writable bin (make setup / cloudsync setup). Always prepend so the
-# FDA-stable rclone at $USER_BIN/rclone wins over Homebrew.
-USER_BIN="${CLOUDSYNC_BINDIR:-$HOME/.local/bin}"
-_user_bin_first=0
-case ":$PATH:" in ":$USER_BIN:"*) _user_bin_first=1 ;; esac
-PATH="$USER_BIN:$PATH"
-
-mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" 2>/dev/null
 
 TS() { date +%Y%m%d-%H%M%S; }
+# Messages go to standard error, in color only when it is a terminal.
+COLOR_ERR="" COLOR_INFO="" COLOR_OK="" COLOR_END=""
 if [ -t 2 ]; then
-  err() { printf '\033[31m%s\033[0m\n' "$*" >&2; }
-  info() { printf '\033[36m%s\033[0m\n' "$*" >&2; }
-  ok() { printf '\033[32m%s\033[0m\n' "$*" >&2; }
-else
-  err() { printf '%s\n' "$*" >&2; }
-  info() { printf '%s\n' "$*" >&2; }
-  ok() { printf '%s\n' "$*" >&2; }
+  COLOR_ERR=$'\033[31m' COLOR_INFO=$'\033[36m' COLOR_OK=$'\033[32m' COLOR_END=$'\033[0m'
 fi
+err() { printf '%s%s%s\n' "$COLOR_ERR" "$*" "$COLOR_END" >&2; }
+info() { printf '%s%s%s\n' "$COLOR_INFO" "$*" "$COLOR_END" >&2; }
+ok() { printf '%s%s%s\n' "$COLOR_OK" "$*" "$COLOR_END" >&2; }
 
-# Installed command (cloudsync setup → ~/.local/bin/cloudsync); fall back to this file.
-program_path() {
-  local inst="${CLOUDSYNC_BIN:-$USER_BIN/cloudsync}"
-  if [ -x "$inst" ]; then
-    printf '%s' "$inst"
-  else printf '%s/cloudsync' "$PROJECT_DIR"; fi
+# Stop when the launcher did not pass a folder, then read the config file and
+# create the folders. Every command but help calls it first.
+load_folders() {
+  local var missing=""
+  for var in CLOUDSYNC_CONFIG_DIR CLOUDSYNC_STATE_DIR CLOUDSYNC_LOG_DIR; do
+    [ -n "${!var:-}" ] || missing="$missing $var"
+  done
+  if [ -n "$missing" ]; then
+    err "cloudsync: not set:$missing. Run cloudsync through the launcher, which sets and mounts these folders."
+    return 1
+  fi
+  # shellcheck source=/dev/null
+  if [ -f "$CONFIG_FILE" ]; then . "$CONFIG_FILE" || return 1; fi
+  # The backup folder of a sync job is never part of the transfer.
+  BACKUP_EXCLUDE=(--exclude "/$BACKUP_ROOT_NAME/**")
+  mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" || {
+    err "cloudsync: cannot create the folders $CONFIG_DIR, $LOG_DIR, $STATE_DIR"
+    return 1
+  }
 }
 
 need_rclone() {
   command -v rclone >/dev/null 2>&1 && return 0
-  err "rclone not found. Run: cloudsync setup"
+  err "rclone not found on PATH. The image holds rclone: run cloudsync through the launcher."
   return 1
 }
 
@@ -121,106 +108,12 @@ _seed_file() {
   return 1
 }
 
-# Copy this script to $USER_BIN/cloudsync. Replaces a Wave 1 symlink. Running
-# setup from a clone refreshes the copy; running the copy is a no-op.
-_install_self() {
-  local dest="$USER_BIN/cloudsync" src="$PROJECT_DIR/cloudsync"
-  mkdir -p "$USER_BIN" || return 1
-  if [ ! -f "$src" ]; then
-    err "cloudsync script not found: $src"
-    return 1
-  fi
-  if [ -d "$dest" ]; then
-    err "refusing to overwrite directory $dest"
-    return 1
-  fi
-  if [ -L "$dest" ]; then
-    info "replacing symlink $dest with a copy"
-    rm -f "$dest" || return 1
-  elif [ -e "$dest" ] && [ "$src" -ef "$dest" ]; then
-    ok "cloudsync: $dest"
-    return 0
-  fi
-  cp "$src" "$dest" || return 1
-  chmod 755 "$dest"
-  xattr -d com.apple.quarantine "$dest" 2>/dev/null || true
-  ok "cloudsync: $dest"
-}
-
 _rclone_ver() {
   local bin="$1" line
   [ -x "$bin" ] || return 1
   line="$("$bin" version 2>/dev/null | head -1)"
   [ -n "$line" ] || return 1
   printf '%s\n' "$line"
-}
-
-# Official zip into $1/rclone. $2=1 re-fetches. Skip only if *that* file works
-# (a Homebrew rclone on PATH is not the Full Disk Access target).
-_install_rclone() {
-  local bindir="$1" upgrade="${2:-0}" dest="$1/rclone" arch url tmp src_bin ver
-  if [ "$upgrade" != 1 ] && ver="$(_rclone_ver "$dest")"; then
-    ok "rclone: $dest ($ver)"
-    return 0
-  fi
-  if [ "$upgrade" != 1 ] && [ -e "$dest" ]; then
-    info "existing $dest is not runnable; re-downloading"
-  fi
-  case "$(uname -m)" in
-  arm64 | aarch64) arch=arm64 ;;
-  x86_64) arch=amd64 ;;
-  *)
-    err "unsupported architecture $(uname -m) (need arm64 or x86_64)"
-    return 1
-    ;;
-  esac
-  command -v curl >/dev/null 2>&1 || {
-    err "curl is required to install rclone"
-    return 1
-  }
-  command -v unzip >/dev/null 2>&1 || {
-    err "unzip is required to install rclone"
-    return 1
-  }
-  url="https://downloads.rclone.org/rclone-current-osx-${arch}.zip"
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cloudsync-rclone.XXXXXX") || return 1
-  info "Downloading rclone ($arch) — $url"
-  if ! curl -fL --retry 3 --retry-delay 2 -o "$tmp/rclone.zip" "$url"; then
-    rm -rf "$tmp"
-    err "download failed. Manual: https://rclone.org/downloads/"
-    return 1
-  fi
-  if ! unzip -qo "$tmp/rclone.zip" -d "$tmp"; then
-    rm -rf "$tmp"
-    err "failed to unzip rclone"
-    return 1
-  fi
-  src_bin=""
-  for src_bin in "$tmp"/rclone-*/rclone; do
-    [ -f "$src_bin" ] && break
-    src_bin=""
-  done
-  if [ -z "$src_bin" ]; then
-    rm -rf "$tmp"
-    err "rclone binary not found in the archive"
-    return 1
-  fi
-  mkdir -p "$bindir" || {
-    rm -rf "$tmp"
-    return 1
-  }
-  cp "$src_bin" "$dest" || {
-    rm -rf "$tmp"
-    return 1
-  }
-  chmod 755 "$dest"
-  xattr -d com.apple.quarantine "$dest" 2>/dev/null || true
-  rm -rf "$tmp"
-  ver="$(_rclone_ver "$dest")" || {
-    err "rclone at $dest failed 'rclone version'"
-    return 1
-  }
-  ok "rclone: $dest ($ver)"
 }
 
 _seed_config() {
@@ -254,60 +147,22 @@ _seed_config() {
   fi
 }
 
-# Setup in the container: the image holds rclone and the script, so setup
-# only seeds the config folder, which the launcher mounts from the Mac.
-_setup_in_container() {
+# Setup seeds the config folder, which the launcher mounts from the Mac. The
+# image holds rclone and the script, so setup installs nothing.
+cmd_setup() {
+  if [ $# -gt 0 ]; then
+    case "$1" in
+    -*) err "setup: unknown flag '$1' (setup takes no argument)" ;;
+    *) err "setup: unexpected arg '$1'" ;;
+    esac
+    return 1
+  fi
   _seed_config || return 1
   echo
   ok "Setup complete (the image holds rclone). Next:"
   info "  1. cloudsync rclone config"
   info "     (add NextCloud/Filen/OneDrive remotes; skip if you only use iCloud)"
   info "  2. Grant Full Disk Access to the process that runs the Podman machine."
-  info "  3. cloudsync edit            # then:  cloudsync dry <job|all>"
-}
-
-# First-run bootstrap: copy this script, fetch rclone, seed config. No Homebrew.
-# --upgrade re-fetches $USER_BIN/rclone even if that file already works.
-cmd_setup() {
-  local upgrade=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-    --upgrade | -u) upgrade=1 ;;
-    -*)
-      err "setup: unknown flag '$1' (use --upgrade)"
-      return 1
-      ;;
-    *)
-      err "setup: unexpected arg '$1'"
-      return 1
-      ;;
-    esac
-    shift
-  done
-  if [ "$IN_CONTAINER" = 1 ]; then
-    _setup_in_container
-    return $?
-  fi
-  [ "$(uname -s)" = Darwin ] || {
-    err "cloudsync setup is for macOS"
-    return 1
-  }
-  mkdir -p "$USER_BIN" "$CONFIG_DIR" || return 1
-  _install_self || return 1
-  _install_rclone "$USER_BIN" "$upgrade" || return 1
-  _seed_config || return 1
-  echo
-  if [ "$_user_bin_first" != 1 ]; then
-    info "Put $USER_BIN first on PATH (e.g. in ~/.zprofile) so Terminal uses this rclone:"
-    info "  export PATH=\"$USER_BIN:\$PATH\""
-    info "then:  hash -r   (or open a new terminal)"
-    echo
-  fi
-  ok "Setup complete. Next:"
-  info "  1. rclone config"
-  info "     (add NextCloud/Filen/OneDrive remotes; skip if you only use iCloud)"
-  info "  2. Grant Full Disk Access to: $USER_BIN/rclone"
-  info "     (this exact file — not Homebrew). System Settings → Privacy & Security → Full Disk Access"
   info "  3. cloudsync edit            # then:  cloudsync dry <job|all>"
 }
 
@@ -341,18 +196,6 @@ _ago() {
 record_status() {
   mkdir -p "$STATE_DIR/status" 2>/dev/null
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$2" "$3" "$4" "$5" >"$STATE_DIR/status/$1"
-}
-
-# Post a macOS notification (failures/aborts). Honors $NOTIFY: never|always|auto.
-# 'auto' notifies only for non-interactive runs (launchd), where you'd miss the output.
-notify() {
-  [ "$NOTIFY" = never ] && return 0
-  [ "$IN_CONTAINER" = 1 ] && return 0
-  [ "$NOTIFY" = always ] || [ ! -t 1 ] || return 0
-  local title="$1" msg="$2"
-  title="${title//\"/}"
-  msg="${msg//\"/}"
-  osascript -e "display notification \"$msg\" with title \"$title\"" >/dev/null 2>&1 || true
 }
 
 # ---------------------------------------------------------------------------
@@ -400,6 +243,39 @@ backup_dir_for() {
   printf '%s/%s/%s' "$(backup_base_for_dest "$2")" "$1" "$(TS)"
 }
 
+# True if a local path is in a host folder that the launcher mounted. The
+# launcher names those folders in CLOUDSYNC_MOUNTS, one on each line. A path
+# outside them lives only in the container, so rclone would read nothing
+# there, or write into a folder that is gone when the container ends. Without
+# CLOUDSYNC_MOUNTS (a run without the launcher) there is no list to check.
+local_path_mounted() {
+  local path="$1" folder
+  [ -n "${CLOUDSYNC_MOUNTS:-}" ] || return 0
+  while IFS= read -r folder; do
+    [ "$folder" = / ] && return 0
+    folder="${folder%/}"
+    [ -n "$folder" ] || continue
+    case "$path" in "$folder" | "$folder"/*) return 0 ;; esac
+  done <<EOF
+$CLOUDSYNC_MOUNTS
+EOF
+  return 1
+}
+
+# True if each local side of a job is in a mounted folder. Names each other one.
+# $1=name $2=src $3=dst (resolved)
+job_paths_mounted() {
+  local name="$1" side rc=0
+  for side in "$2" "$3"; do
+    is_remote "$side" && continue
+    local_path_mounted "$side" && continue
+    err "[$name] ABORT: '$side' is not in a folder that the launcher mounts into the image."
+    err "          Add the folder to $CONFIG_DIR/mounts, one path on each line."
+    rc=1
+  done
+  return $rc
+}
+
 # Print the local iCloud paths among the arguments, one on each line.
 icloud_paths_of() {
   local p
@@ -410,33 +286,16 @@ icloud_paths_of() {
   done
 }
 
-# brctl-download any local iCloud paths so rclone sees real bytes, not stubs.
-# In the container the launcher does this on the Mac, before the run.
-prefetch_icloud() {
-  local p
-  [ "$IN_CONTAINER" = 1 ] && return 0
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    info "  prefetch: materializing dataless files under $p"
-    brctl download "$p" 2>/dev/null || true
-  done < <(icloud_paths_of "$@")
-}
-
 # Print the iCloud paths that the jobs would prefetch, one on each line. It
 # changes nothing. The launcher runs brctl on each path. $1 = job or all.
 cmd_prefetch_paths() {
-  local target="${1:-}" n rc=0
+  local target="${1:-}"
   [ -n "$target" ] || {
     err "prefetch-paths <job|all>"
     return 1
   }
   validate_jobs_file || return 1
-  if [ "$target" = all ]; then
-    for n in $(job_names); do _prefetch_paths_of_job "$n" || rc=1; done
-  else
-    _prefetch_paths_of_job "$target" || rc=1
-  fi
-  return $rc
+  for_target "$target" _prefetch_paths_of_job
 }
 
 _prefetch_paths_of_job() {
@@ -453,12 +312,48 @@ _prefetch_paths_of_job() {
 #   extra = optional rclone flags; may include the pseudo-token @prefetch
 # Lines starting with # and blank lines are ignored.
 # ---------------------------------------------------------------------------
-job_names() {
+# True if a line of the job map is no job: blank, or a comment (optional
+# leading space, then #). Every reader of the job map uses this one rule.
+job_line_is_comment() {
+  local text="${1#"${1%%[![:space:]]*}"}"
+  case "$text" in '' | '#'*) return 0 ;; esac
+  return 1
+}
+
+# Print each job line of the job map (no blank line, no comment), unchanged.
+# Read the columns with: while IFS=$'\t' read -r name mode src dst extra
+job_rows() {
+  local line
   [ -f "$JOBS_FILE" ] || return 0
-  while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
-    printf '%s\n' "$name"
+  while IFS= read -r line || [ -n "$line" ]; do
+    job_line_is_comment "$line" || printf '%s\n' "$line"
   done <"$JOBS_FILE"
+}
+
+job_names() {
+  local name rest
+  while IFS=$'\t' read -r name rest; do
+    printf '%s\n' "$name"
+  done < <(job_rows)
+}
+
+# Call "$2" with each job name and the other arguments, for one job or all.
+# Every job runs, also after a failure. Returns 1 if one call failed. The
+# names are read first, so a job that reads standard input (rclone asking for
+# a config password) cannot eat the names of the next jobs.
+for_target() {
+  local target="$1" fn="$2" name rc=0
+  local -a names=()
+  shift 2
+  if [ "$target" != all ]; then
+    "$fn" "$target" "$@"
+    return
+  fi
+  while IFS= read -r name; do names+=("$name"); done < <(job_names)
+  for name in ${names[@]+"${names[@]}"}; do
+    "$fn" "$name" "$@" || rc=1
+  done
+  return $rc
 }
 
 # Parse the jobs.tsv extra column. Sets EXTRA_ARGS (array) and DO_PREFETCH (0/1).
@@ -482,33 +377,24 @@ parse_extra() {
   done
 }
 
-# Look up one job; sets globals J_NAME J_MODE J_SRC J_DST J_EXTRA. Returns 1 if absent.
+# Look up one job; sets globals J_MODE J_SRC J_DST J_EXTRA. Returns 1 if absent.
 load_job() {
-  local want="$1"
+  local want="$1" name mode src dst extra
   [ -f "$JOBS_FILE" ] || {
     err "No job map: $JOBS_FILE"
     return 1
   }
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
     if [ "$name" = "$want" ]; then
-      # shellcheck disable=SC2034 # J_NAME is part of the job record that load_job sets
-      J_NAME="$name"
       J_MODE="$mode"
       J_SRC="$src"
       J_DST="$dst"
       J_EXTRA="$extra"
       return 0
     fi
-  done <"$JOBS_FILE"
+  done < <(job_rows)
   err "Unknown job: $want"
   return 1
-}
-
-# True if the jobs.tsv line is blank or a comment (optional leading space, then #).
-_jobs_skip_line() {
-  case "$1" in '' | '#'*) return 0 ;; esac
-  printf '%s' "$1" | grep -qE '^[[:space:]]*(#|$)'
 }
 
 _is_placeholder_remote() {
@@ -529,7 +415,7 @@ validate_jobs_file() {
   }
   while IFS= read -r line || [ -n "$line" ]; do
     lineno=$((lineno + 1))
-    _jobs_skip_line "$line" && continue
+    job_line_is_comment "$line" && continue
     case "$line" in
     *$'\t'*) ;;
     *)
@@ -566,44 +452,30 @@ EOF
   return $rc
 }
 
-# The launcher on the Mac runs the editor and the schedule: refuse in the container.
-refuse_in_container() {
-  [ "$IN_CONTAINER" = 1 ] || return 1
-  err "$1: runs on the Mac. The launcher does it, not the image."
-  return 0
-}
-
 cmd_validate() {
   validate_jobs_file || return 1
   ok "job map OK"
 }
 
-cmd_edit() {
-  refuse_in_container edit && return 1
-  mkdir -p "$CONFIG_DIR" || return 1
-  if [ ! -f "$JOBS_FILE" ]; then
-    err "No job map yet: $JOBS_FILE"
-    err "Run: cloudsync setup"
-    return 1
-  fi
-  "${EDITOR:-vi}" "$JOBS_FILE" || return 1
-  if cmd_validate; then
-    return 0
-  fi
-  err "job map has errors — fix with: cloudsync edit"
-  return 1
-}
-
 # ---------------------------------------------------------------------------
 # Pre-flight safety gate (sync/bisync, real runs only)
 # ---------------------------------------------------------------------------
-# Count files rclone can actually see at a path (0 => empty OR unreadable).
-# Uses --json so humanized size output ("1.234k") cannot be mis-parsed as 1.
-count_objects() {
-  local json n
-  json="$(rclone size --json "$1" "${@:2}" 2>/dev/null)" || json=""
-  n="$(printf '%s' "$json" | sed -n 's/.*"count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
-  printf '%s' "${n:-0}"
+# True if rclone lists at least one file at the path, with the job flags. It
+# stops early: head ends after the first file, and rclone then ends with
+# SIGPIPE (status 141) at its next write, so a large tree is not walked to
+# the end. The status of rclone decides, not the status of the pipeline
+# (pipefail would report 141). A path counts as empty or unreadable when
+# rclone prints no file, or when it ends with an error other than SIGPIPE,
+# such as a folder it may not read after the first file.
+path_has_files() {
+  local first status
+  first="$(
+    rclone lsf "$1" --recursive --files-only "${@:2}" 2>/dev/null | head -n 1
+    exit "${PIPESTATUS[0]}"
+  )"
+  status=$?
+  [ -n "$first" ] || return 1
+  [ "$status" -eq 0 ] || [ "$status" -eq 141 ]
 }
 
 # Refuse if a path lists 0 files — the classic "source came back empty because
@@ -611,10 +483,7 @@ count_objects() {
 preflight_empty() {
   local name="$1" path="$2"
   shift 2
-  local n
-  n="$(count_objects "$path" "$@")"
-  n="${n:-0}"
-  if [ "$n" -eq 0 ]; then
+  if ! path_has_files "$path" "$@"; then
     err "[$name] ABORT: '$path' lists 0 files (empty or unreadable)."
     err "          Refusing — a mirror from here could DELETE the other side."
     err "          If this is local/iCloud, the runner probably lacks Full Disk Access."
@@ -655,9 +524,9 @@ preflight_guard() {
 # Run a single job.  $1=name  $2=dryrun(0/1)  $3=resync(0/1, bisync only)
 # ---------------------------------------------------------------------------
 # Lock wrapper around _do_job so a scheduled run can't collide with a manual one.
+# The caller checks the job map first (run_set, cmd_resync), once per command.
 run_job() {
   local name="$1" dry="${2:-0}" resync="${3:-0}"
-  validate_jobs_file || return 1
   local lock="$LOCK_DIR/$name.lock"
   if ! mkdir "$lock" 2>/dev/null; then
     # Lock exists — is the owning process still alive? If not, it's stale
@@ -684,134 +553,149 @@ run_job() {
   return $rc
 }
 
+# Run one job: check the bisync baseline and the safety gate, run rclone,
+# and record the outcome.
 _do_job() {
   local name="$1" dry="${2:-0}" resync="${3:-0}"
-  local start=$SECONDS
+  local start=$SECONDS src dst log rc detail outcome=failed
   need_rclone || return 1
   load_job "$name" || return 1
-
-  local src dst
   src="$(resolve_path "$J_SRC")"
   dst="$(resolve_path "$J_DST")"
-
   parse_extra "$J_EXTRA"
 
-  if [ "$J_MODE" = bisync ] && [ "$resync" != 1 ]; then
-    local bstat
-    _bisync_baseline_stat "$src" "$dst"
-    bstat=$?
-    if [ "$bstat" -ne 0 ]; then
-      if [ "$bstat" -eq 2 ]; then
-        err "[$name] bisync listings in error state. Run: cloudsync resync $name"
-      else
-        err "[$name] no bisync baseline. Run: cloudsync resync $name  (required before the first run)"
-      fi
-      [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "no bisync baseline"
-      return 1
-    fi
+  # Not part of the safety gate: --force cannot make a missing mount safe.
+  if ! job_paths_mounted "$name" "$src" "$dst"; then
+    [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "path not mounted"
+    return 1
+  fi
+  if [ "$J_MODE" = bisync ] && [ "$resync" != 1 ] && ! bisync_ready "$name" "$src" "$dst"; then
+    [ "$dry" = 0 ] && record_status "$name" 1 $((SECONDS - start)) aborted "no bisync baseline"
+    return 1
+  fi
+  # Safety gate: on real (non-dry) runs, never let a mirror silently delete a lot,
+  # or wipe a side because the other came back empty/unreadable. --force bypasses.
+  if [ "$dry" = 0 ] && [ "$FORCE" = 0 ] && ! safety_gate "$name" "$src" "$dst"; then
+    record_status "$name" 1 $((SECONDS - start)) aborted "pre-flight safety gate"
+    return 1
   fi
 
-  # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
-  local log="$LOG_DIR/$name-$(TS).log"
+  log="$LOG_DIR/$name-$(TS).log"
+  job_command "$name" "$src" "$dst" "$dry" "$resync" "$log" || return 1
+  info "[$name] mode=$J_MODE  dry=$dry  $src  ->  $dst"
+  info "       log: $log"
+  "${JOB_CMD[@]}"
+  rc=$?
+  detail="$(log_summary "$log")"
+  [ $rc -eq 0 ] && outcome=ok
+  [ "$dry" = 0 ] && record_status "$name" "$rc" $((SECONDS - start)) "$outcome" "$detail"
+  if [ $rc -eq 0 ]; then
+    ok "[$name] done (rc=0) — $detail"
+  else
+    err "[$name] FAILED rc=$rc (see $log)"
+  fi
+  return $rc
+}
 
+# True when the bisync job has its baseline. Otherwise it names resync.
+bisync_ready() {
+  local name="$1" bstat
+  migrate_bisync_listings "$name" "$2" "$3" || {
+    err "[$name] cannot copy the bisync listings to $(bisync_workdir)"
+    return 1
+  }
+  _bisync_baseline_stat "$2" "$3"
+  bstat=$?
+  case "$bstat" in
+  0) return 0 ;;
+  2) err "[$name] bisync listings in error state. Run: cloudsync resync $name" ;;
+  *) err "[$name] no bisync baseline. Run: cloudsync resync $name  (required before the first run)" ;;
+  esac
+  return 1
+}
+
+# The pre-flight check of a real run, by the mode of the loaded job.
+safety_gate() {
+  local name="$1" src="$2" dst="$3"
+  case "$J_MODE" in
+  sync) preflight_guard "$name" "$src" "$dst" "${BACKUP_EXCLUDE[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" ;;
+  bisync)
+    preflight_empty "$name" "$src" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" &&
+      preflight_empty "$name" "$dst" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
+    ;;
+  esac
+}
+
+# Set JOB_CMD to the rclone command of the loaded job.
+# $1=name $2=src $3=dst $4=dry(0/1) $5=resync(0/1) $6=log file
+job_command() {
+  local name="$1" src="$2" dst="$3" dry="$4" resync="$5" log="$6"
   # Interactive => live progress; non-tty (launchd) => periodic full stats blocks.
   # (Full stats, not --stats-one-line, so the log carries labeled Transferred:/
   #  Errors:/Deleted: lines that 'status' and the failure summary parse.)
-  local ui_flags
-  if [ -t 1 ]; then
-    ui_flags="--progress"
-  else ui_flags="--stats=1m"; fi
-
-  # shellcheck disable=SC2206 # ui_flags holds one rclone flag, and the word split is intended
+  local progress=--stats=1m
+  [ -t 1 ] && progress=--progress
   local -a common=(--transfers "$TRANSFERS" --checkers "$CHECKERS"
-    --log-file "$log" --log-level INFO $ui_flags)
+    --log-file "$log" --log-level INFO "$progress")
   [ "$dry" = 1 ] && common+=(--dry-run)
-
-  [ "$DO_PREFETCH" = 1 ] && prefetch_icloud "$src" "$dst"
-
-  # Safety gate: on real (non-dry) runs, never let a mirror silently delete a lot,
-  # or wipe a side because the other came back empty/unreadable. --force bypasses.
-  if [ "$dry" = 0 ] && [ "$FORCE" = 0 ]; then
-    local _abort=""
-    case "$J_MODE" in
-    sync) preflight_guard "$name" "$src" "$dst" --exclude "/$BACKUP_ROOT_NAME/**" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
-    bisync) preflight_empty "$name" "$src" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" &&
-      preflight_empty "$name" "$dst" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || _abort=1 ;;
-    esac
-    if [ -n "$_abort" ]; then
-      record_status "$name" 1 $((SECONDS - start)) aborted "pre-flight safety gate"
-      notify "cloudsync: $name ABORTED" "pre-flight safety gate blocked the run"
-      return 1
-    fi
-  fi
-
-  info "[$name] mode=$J_MODE  dry=$dry  $src  ->  $dst"
-  info "       log: $log"
-
-  local -a cmd
   case "$J_MODE" in
   copy)
-    cmd=(rclone copy "$src" "$dst" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+    JOB_CMD=(rclone copy "$src" "$dst" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
     ;;
   sync)
     # Keep overwritten/deleted files in a backup dir, and exclude that dir from
     # the transfer so it never overlaps the destination (fatal for remote-root
     # dests like 'Filen:') and is never re-synced/deleted between clouds.
-    local bk
-    bk="$(backup_dir_for "$name" "$dst")"
-    cmd=(rclone sync "$src" "$dst" --backup-dir "$bk"
-      --exclude "/$BACKUP_ROOT_NAME/**"
+    local backup_dir
+    backup_dir="$(backup_dir_for "$name" "$dst")"
+    JOB_CMD=(rclone sync "$src" "$dst" --backup-dir "$backup_dir" "${BACKUP_EXCLUDE[@]}"
       --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
     ;;
   bisync)
-    cmd=(rclone bisync "$src" "$dst" --resilient --recover
+    local workdir
+    workdir="$(bisync_workdir)"
+    JOB_CMD=(rclone bisync "$src" "$dst" --workdir "$workdir" --resilient --recover
       --conflict-resolve newer --conflict-loser pathname
       --max-delete "$MAX_DELETE" "${common[@]}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
-    [ "$resync" = 1 ] && cmd+=(--resync)
+    [ "$resync" = 1 ] && JOB_CMD+=(--resync)
     ;;
   *)
     err "[$name] unknown mode '$J_MODE' (use copy|sync|bisync)"
     return 1
     ;;
   esac
+  return 0
+}
 
-  "${cmd[@]}"
-  local rc=$?
-
-  # Distil a one-line summary from rclone's log (bytes / deletions / errors).
-  local detail="" xfer del errs
-  if [ -f "$log" ]; then
-    xfer="$(grep -aE 'Transferred:.*B / ' "$log" | tail -1 | sed -E 's/.*Transferred:[[:space:]]*//; s/,.*//')"
-    del="$(grep -a 'Deleted:' "$log" | tail -1 | grep -oE '[0-9]+' | head -1)"
-    errs="$(grep -a 'Errors:' "$log" | tail -1 | grep -oE '[0-9]+' | head -1)"
-    detail="${xfer:-0 B}"
-    [ -n "$del" ] && [ "$del" != 0 ] && detail="$detail, ${del} deleted"
-    [ -n "$errs" ] && [ "$errs" != 0 ] && detail="$detail, ${errs} errors"
-  fi
-
-  local outcome
-  [ $rc -eq 0 ] && outcome=ok || outcome=failed
-  [ "$dry" = 0 ] && record_status "$name" "$rc" $((SECONDS - start)) "$outcome" "$detail"
-  if [ $rc -eq 0 ]; then
-    ok "[$name] done (rc=0) — $detail"
-  else
-    err "[$name] FAILED rc=$rc (see $log)"
-    [ "$dry" = 0 ] && notify "cloudsync: $name FAILED" "rc=$rc — ${detail:-see log}"
-  fi
-  return $rc
+# One line from the rclone log of a run: bytes, deletions, errors. One awk
+# pass reads the last stats block. Prints nothing when the log is missing.
+log_summary() {
+  [ -f "$1" ] || return 0
+  awk '
+    /Transferred:.*B \/ / { x = $0; sub(/.*Transferred:[ \t]*/, "", x); sub(/,.*/, "", x); xfer = x }
+    /Deleted:/ { d = $0; sub(/.*Deleted:[^0-9]*/, "", d); if (match(d, /^[0-9]+/)) del = substr(d, 1, RLENGTH) }
+    /Errors:/ { e = $0; sub(/.*Errors:[^0-9]*/, "", e); if (match(e, /^[0-9]+/)) errs = substr(e, 1, RLENGTH) }
+    END {
+      s = (xfer == "" ? "0 B" : xfer)
+      if (del != "" && del != "0") s = s ", " del " deleted"
+      if (errs != "" && errs != "0") s = s ", " errs " errors"
+      print s
+    }' "$1"
 }
 
 run_set() {
   # $1 = job name or 'all'  ; $2 = dryrun(0/1)
-  local target="$1" dry="$2" rc=0 n
+  local target="$1" dry="$2" rc=0
   validate_jobs_file || return 1
-  if [ "$target" = all ]; then
-    for n in $(job_names); do run_job "$n" "$dry" 0 || rc=1; done
-  else
-    run_job "$target" "$dry" 0 || rc=1
-  fi
+  for_target "$target" run_job "$dry" 0 || rc=1
   [ "$AUTO_CLEAN" = 1 ] && prune_state "$LOG_RETENTION_DAYS" 0
   return $rc
+}
+
+# Rebuild the bisync baseline of one job.
+cmd_resync() {
+  validate_jobs_file || return 1
+  run_job "$1" 0 1
 }
 
 # ---------------------------------------------------------------------------
@@ -824,10 +708,10 @@ list_jobs() {
   }
   printf '%-16s %-7s %s\n' NAME MODE 'SOURCE  ->  DEST'
   printf '%-16s %-7s %s\n' ---------------- ------- ------------------------------
+  local name mode src dst extra
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
     printf '%-16s %-7s %s  ->  %s\n' "$name" "$mode" "$src" "$dst"
-  done <"$JOBS_FILE"
+  done < <(job_rows)
 }
 
 # Router for read-only listings:  list [jobs|backups|icloud-apps]  (default jobs)
@@ -856,13 +740,12 @@ cmd_menu() {
     return 0
   fi
   need_rclone || return 1
-  local rows sel name action
+  local rows sel name mode src dst extra action
   rows="$({
     printf 'all\tALL\trun every job\n'
     while IFS=$'\t' read -r name mode src dst extra; do
-      case "$name" in '' | \#*) continue ;; esac
       printf '%s\t%s\t%s -> %s\n' "$name" "$mode" "$src" "$dst"
-    done <"$JOBS_FILE"
+    done < <(job_rows)
   })"
   sel="$(printf '%s\n' "$rows" | fzf --with-nth=1,2,3 --delimiter='\t' \
     --header='Pick a sync job (ESC to cancel)' --height=40% --reverse)" || return 0
@@ -878,97 +761,7 @@ cmd_menu() {
       err "resync one bisync job at a time"
       return 1
     }
-    run_job "$name" 0 1
-    ;;
-  esac
-}
-
-# ---------------------------------------------------------------------------
-# launchd scheduling
-# ---------------------------------------------------------------------------
-plist_path() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$LAUNCHD_LABEL"; }
-
-cmd_schedule() {
-  refuse_in_container schedule && return 1
-  local sub="${1:-status}" arg="${2:-manual}" time="${3:-03:00}"
-  local plist
-  plist="$(plist_path)"
-  local uid
-  uid="$(id -u)"
-  case "$sub" in
-  install)
-    # Build the trigger block based on the chosen cadence.
-    local trigger="" desc=""
-    case "$arg" in
-    manual | disabled | none)
-      trigger=""
-      desc="manual only — run with: launchctl kickstart gui/$uid/$LAUNCHD_LABEL"
-      ;;
-    hourly)
-      trigger="  <key>StartInterval</key><integer>3600</integer>"
-      desc="every hour"
-      ;;
-    daily)
-      local h="${time%%:*}" m="${time##*:}"
-      h="${h#0}"
-      m="${m#0}"
-      trigger="  <key>StartCalendarInterval</key>
-  <dict><key>Hour</key><integer>${h:-0}</integer><key>Minute</key><integer>${m:-0}</integer></dict>"
-      desc="daily at $time"
-      ;;
-    *[!0-9]*)
-      err "schedule install: bad cadence '$arg' (manual | hourly | daily [HH:MM] | <seconds>)"
-      return 1
-      ;;
-    *)
-      trigger="  <key>StartInterval</key><integer>$arg</integer>"
-      desc="every ${arg}s"
-      ;;
-    esac
-    mkdir -p "$HOME/Library/LaunchAgents"
-    cat >"$plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>            <string>$LAUNCHD_LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$(program_path)</string>
-    <string>run</string>
-    <string>all</string>
-  </array>
-$trigger
-  <key>RunAtLoad</key>        <false/>
-  <key>StandardOutPath</key>  <string>$LOG_DIR/launchd.out.log</string>
-  <key>StandardErrorPath</key><string>$LOG_DIR/launchd.err.log</string>
-  <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>$USER_BIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-</dict>
-</plist>
-PLIST
-    launchctl bootout "gui/$uid/$LAUNCHD_LABEL" 2>/dev/null
-    launchctl bootstrap "gui/$uid" "$plist" && ok "Installed ($LAUNCHD_LABEL): 'cloudsync run all' — $desc"
-    info "plist: $plist"
-    ;;
-  kick | run-now)
-    launchctl kickstart -k "gui/$uid/$LAUNCHD_LABEL" && ok "Kicked off a run via launchd. Watch: cloudsync logs"
-    ;;
-  uninstall)
-    launchctl bootout "gui/$uid/$LAUNCHD_LABEL" 2>/dev/null
-    rm -f "$plist" && ok "Schedule removed."
-    ;;
-  status)
-    if launchctl print "gui/$uid/$LAUNCHD_LABEL" >/dev/null 2>&1; then
-      ok "Schedule loaded ($LAUNCHD_LABEL)"
-      launchctl print "gui/$uid/$LAUNCHD_LABEL" | grep -iE 'state|runs|interval|calendar' || true
-    else
-      info "Not loaded. Install with: cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]"
-    fi
-    ;;
-  *)
-    err "schedule: install [manual|hourly|daily [HH:MM]|<seconds>] | kick | uninstall | status"
-    return 1
+    cmd_resync "$name"
     ;;
   esac
 }
@@ -985,31 +778,63 @@ cmd_logs() {
   tail -f "$latest"
 }
 
-# rclone bisync listings (macOS: ~/Library/Caches/rclone/bisync).
-_bisync_workdir() {
-  case "$(uname -s)" in
-  Darwin) printf '%s/Library/Caches/rclone/bisync' "$HOME" ;;
-  *) printf '%s/rclone/bisync' "${XDG_CACHE_HOME:-$HOME/.cache}" ;;
-  esac
-}
+# The folder of the bisync listings. cloudsync passes it to rclone bisync as
+# --workdir, so the check of the baseline reads the folder that rclone writes.
+# It is in the state folder, which the launcher mounts.
+bisync_workdir() { printf '%s/bisync' "$STATE_DIR"; }
+
+# The default folder of rclone in the image, where the listings were before
+# cloudsync passed --workdir. migrate_bisync_listings copies them from here.
+bisync_old_workdir() { printf '%s/rclone/bisync' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
 
 # Approximate rclone CanonicalPath: trim slashes, replace [\s\/:*?] with _.
 _bisync_canon() {
   printf '%s' "$1" | sed -E 's#^[\\/]+##; s#[\\/]+$##; s#[\\/:*?[:space:]]#_#g'
 }
 
+# The listing files of a job, without the suffix. $1=workdir $2=src $3=dst
+bisync_listing_base() {
+  printf '%s/%s..%s' "$1" "$(_bisync_canon "$2")" "$(_bisync_canon "$3")"
+}
+
 # 0 = both .path1.lst and .path2.lst exist; 2 = .lst-err; 1 = missing.
+# $1=src $2=dst $3=workdir (default: bisync_workdir)
 _bisync_baseline_stat() {
-  local src="$1" dst="$2" wd base
-  wd="$(_bisync_workdir)"
-  base="$wd/$(_bisync_canon "$src")..$(_bisync_canon "$dst")"
+  local base
+  base="$(bisync_listing_base "${3:-$(bisync_workdir)}" "$1" "$2")"
   if [ -f "$base.path1.lst" ] && [ -f "$base.path2.lst" ]; then return 0; fi
   if [ -f "$base.path1.lst-err" ] || [ -f "$base.path2.lst-err" ]; then return 2; fi
   return 1
 }
 
+# Copy the listings of a job from the old default folder of rclone to the
+# workdir, once: only when the workdir has no listing of the job and the old
+# folder has the baseline or its error state. The old files stay. A copy
+# keeps the baseline of an existing job, so a scheduled run needs no resync,
+# which could bring back files that were deleted on one side.
+migrate_bisync_listings() {
+  local name="$1" src="$2" dst="$3" old new suffix status
+  _bisync_baseline_stat "$src" "$dst"
+  status=$?
+  [ "$status" -eq 1 ] || return 0 # the workdir has listings of the job
+  _bisync_baseline_stat "$src" "$dst" "$(bisync_old_workdir)"
+  status=$?
+  [ "$status" -ne 1 ] || return 0 # the old folder has none either
+  old="$(bisync_listing_base "$(bisync_old_workdir)" "$src" "$dst")"
+  new="$(bisync_listing_base "$(bisync_workdir)" "$src" "$dst")"
+  mkdir -p "$(bisync_workdir)" || return 1
+  for suffix in path1.lst path2.lst path1.lst-err path2.lst-err; do
+    if [ -f "$old.$suffix" ]; then cp -p "$old.$suffix" "$new.$suffix" || return 1; fi
+  done
+  info "[$name] copied the bisync listings from $(bisync_old_workdir) to $(bisync_workdir)"
+}
+
+# The output of `rclone listremotes`, read once for each doctor run.
+RCLONE_REMOTES=""
+
+# True if the rclone config has the remote $1. _doctor_jobs fills RCLONE_REMOTES.
 _remote_listed() {
-  rclone listremotes 2>/dev/null | grep -Fxq "${1}:"
+  printf '%s\n' "$RCLONE_REMOTES" | grep -Fxq -- "${1}:"
 }
 
 # Check one jobs.tsv row. $1=name $2=mode $3=src $4=dst
@@ -1030,6 +855,7 @@ _doctor_job() {
   fi
   rsrc="$(resolve_path "$src")"
   rdst="$(resolve_path "$dst")"
+  job_paths_mounted "$name" "$rsrc" "$rdst" || rc=1
   for side in "$rsrc" "$rdst"; do
     is_remote "$side" || continue
     rname="${side%%:*}"
@@ -1050,6 +876,11 @@ _doctor_job() {
   if [ "$mode" = bisync ]; then
     _bisync_baseline_stat "$rsrc" "$rdst"
     bstat=$?
+    if [ "$bstat" -eq 1 ]; then
+      _bisync_baseline_stat "$rsrc" "$rdst" "$(bisync_old_workdir)"
+      bstat=$?
+      [ "$bstat" -eq 1 ] || info "              listings in $(bisync_old_workdir); the next run copies them to $(bisync_workdir)"
+    fi
     if [ "$bstat" -eq 0 ]; then
       ok "              bisync baseline present"
     elif [ "$bstat" -eq 2 ]; then
@@ -1067,11 +898,11 @@ _doctor_jobs() {
   local name mode src dst extra n=0 rc=0
   [ -f "$JOBS_FILE" ] || return 0
   validate_jobs_file || rc=1
+  RCLONE_REMOTES="$(rclone listremotes 2>/dev/null)"
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
     n=$((n + 1))
     _doctor_job "$name" "$mode" "$src" "$dst" || rc=1
-  done <"$JOBS_FILE"
+  done < <(job_rows)
   if [ "$n" -eq 0 ]; then
     info "  jobs      none active (uncomment a line in the job map)"
   fi
@@ -1079,53 +910,32 @@ _doctor_jobs() {
 }
 
 # Read-only health probe. The iCloud check is the important one: it must pass in
-# the SAME context that will run the sync (e.g. launchd), which needs Full Disk
-# Access. Run via 'schedule kick' against a probe to test the launchd context.
-# Wave 3: also walk jobs.tsv (mode, remotes, bisync baseline).
+# the SAME context that will run the sync (launchd starts the launcher, the
+# launcher starts the image), which needs Full Disk Access for the Podman
+# machine. It also walks the job map (mode, remotes, bisync baseline).
 cmd_doctor() {
-  local rc=0
+  local rc=0 rclone_bin out
   info "cloudsync doctor"
-  if [ "$IN_CONTAINER" = 1 ]; then
-    printf '  image     : cloudsync and rclone run in the container image\n'
-  else
-    printf '  cloudsync : %s\n' "$(command -v cloudsync || echo "NOT ON PATH (cloudsync setup → $USER_BIN)")"
-    printf '  script    : %s\n' "$PROJECT_DIR/cloudsync"
-    printf '  launchd   : %s\n' "$(program_path)"
-    local inst="${CLOUDSYNC_BIN:-$USER_BIN/cloudsync}"
-    if [ -L "$inst" ]; then
-      err "              symlink into the git clone — launchd breaks if the clone moves. Run: cloudsync setup"
-    elif [ -f "$inst" ]; then
-      ok "              installed copy (clone is not load-bearing)"
-    fi
-  fi
+  printf '  image     : cloudsync and rclone run in the container image\n'
   printf '  bash      : %s (%s)\n' "${BASH:-/bin/bash}" "${BASH_VERSION:-unknown}"
-  printf '  rclone    : %s\n' "$(command -v rclone || echo "MISSING (cloudsync setup)")"
+  rclone_bin="$(command -v rclone 2>/dev/null || true)"
+  printf '  rclone    : %s\n' "${rclone_bin:-MISSING}"
+  if [ -z "$rclone_bin" ]; then
+    err "rclone is required. The image holds it: run cloudsync through the launcher."
+    return 1
+  fi
+  ok "              rclone of the image ($(_rclone_ver "$rclone_bin" || printf 'unreadable'))"
   printf '  fzf       : %s\n' "$(command -v fzf || echo "optional (interactive menu)")"
   printf '  jobs      : %s\n' "$JOBS_FILE"
   if [ ! -f "$JOBS_FILE" ]; then
     err "              missing — cloudsync setup seeds a template, or: cloudsync edit"
   fi
   printf '  iCloud    : %s\n' "$ICLOUD_ROOT"
-  local rclone_bin
-  rclone_bin="$(command -v rclone 2>/dev/null || true)"
-  if [ -z "$rclone_bin" ]; then
-    err "rclone is required. Run: cloudsync setup"
-    return 1
-  fi
-  if [ "$IN_CONTAINER" = 1 ]; then
-    ok "              rclone of the image ($(_rclone_ver "$rclone_bin" || printf 'unreadable'))"
-  elif [ "$rclone_bin" = "$USER_BIN/rclone" ]; then
-    ok "              FDA-stable copy ($(_rclone_ver "$rclone_bin" || printf 'unreadable'))"
-  else
-    err "              not $USER_BIN/rclone — Homebrew/other copies lose Full Disk Access on upgrade."
-    err "              Run: cloudsync setup    (grant FDA to that new file)"
-  fi
-  local out
   out="$(rclone lsf --dirs-only "$ICLOUD_ROOT" 2>&1)"
   if printf '%s' "$out" | grep -qiE 'permission denied|operation not permitted|not permitted|error'; then
     err "              NOT readable here — $(printf '%s' "$out" | head -1)"
-    err "              => this context lacks Full Disk Access (fine for Terminal; required for launchd)."
-    err "              Grant FDA to $USER_BIN/rclone in System Settings → Privacy & Security → Full Disk Access."
+    err "              => the Podman machine lacks Full Disk Access."
+    err "              Grant it to the process that runs the Podman machine (System Settings → Privacy & Security → Full Disk Access)."
   else
     ok "              readable ($(printf '%s\n' "$out" | grep -c .) top-level folders)"
   fi
@@ -1191,7 +1001,7 @@ verify_job() {
   src="$(resolve_path "$J_SRC")"
   dst="$(resolve_path "$J_DST")"
   parse_extra "$J_EXTRA"
-  [ "$J_MODE" = sync ] && EXTRA_ARGS+=(--exclude "/$BACKUP_ROOT_NAME/**")
+  [ "$J_MODE" = sync ] && EXTRA_ARGS+=("${BACKUP_EXCLUDE[@]}")
   # shellcheck disable=SC2155 # TS never fails, and its exit status is not used
   local log="$LOG_DIR/verify-$name-$(TS).log"
   local -a cmp=(--one-way --log-file "$log" --log-level NOTICE)
@@ -1222,12 +1032,7 @@ cmd_verify() {
     err "verify <job|all> [--deep]"
     return 1
   }
-  if [ "$target" = all ]; then
-    local rc=0 n
-    for n in $(job_names); do verify_job "$n" "$deep" || rc=1; done
-    return $rc
-  fi
-  verify_job "$target" "$deep"
+  for_target "$target" verify_job "$deep"
 }
 
 # ---------------------------------------------------------------------------
@@ -1316,20 +1121,11 @@ clean_logs() {
 # Unique backup bases across all jobs' destinations (newline-separated; bases may
 # contain spaces, e.g. "Ralfs OneDrive:.cloudsync-backups", so never word-split).
 backups_bases() {
-  local name mode src dst extra base seen=""
-  [ -f "$JOBS_FILE" ] || return 0
+  local name mode src dst extra
   while IFS=$'\t' read -r name mode src dst extra; do
-    case "$name" in '' | \#*) continue ;; esac
-    base="$(backup_base_for_dest "$(resolve_path "$dst")")"
-    case "
-$seen" in *"
-$base"*) ;; *)
-      seen="$seen
-$base"
-      printf '%s\n' "$base"
-      ;;
-    esac
-  done <"$JOBS_FILE"
+    backup_base_for_dest "$(resolve_path "$dst")"
+    printf '\n'
+  done < <(job_rows) | awk '!seen[$0]++'
 }
 
 # Emit every snapshot as:  base <TAB> job <TAB> timestamp
@@ -1361,22 +1157,51 @@ backup_ts_epoch() {
   esac
 }
 
+# The size of each snapshot of one backup base, from one recursive listing:
+# base <TAB> job <TAB> timestamp <TAB> size. Fails when rclone fails.
+backup_sizes() {
+  rclone lsjson -R --files-only --no-modtime --no-mimetype "$1" 2>/dev/null |
+    awk -v base="$1" '
+      function human(bytes, units, i) {
+        split("KiB MiB GiB TiB PiB", units, " ")
+        if (bytes < 1024) return bytes " B"
+        for (i = 0; bytes >= 1024 && i < 5; i++) bytes /= 1024
+        return sprintf("%.3f %s", bytes, units[i])
+      }
+      match($0, /"Path":"[^"]*/) {
+        if (split(substr($0, RSTART + 8, RLENGTH - 8), part, "/") < 3) next
+        key = part[1] "\t" part[2]
+        if (!(key in sum)) sum[key] = 0
+        if (match($0, /"Size":[0-9]+/)) sum[key] += substr($0, RSTART + 7, RLENGTH - 7)
+      }
+      END { for (key in sum) print base "\t" key "\t" human(sum[key]) }'
+}
+
 backups_list() {
   need_rclone || return 1
-  local rows
+  local rows sizes="" listed="" base_sizes base now
   rows="$(backups_enumerate)"
   if [ -z "$rows" ]; then
     info "No backup snapshots found for any job's destination."
     return 0
   fi
-  local now
+  # One listing for each base, not one rclone call for each snapshot. A base
+  # that rclone cannot list shows the size ?, and a snapshot with no file 0 B.
+  while IFS= read -r base; do
+    base_sizes="$(backup_sizes "$base")" || continue
+    sizes="$sizes$base_sizes
+"
+    listed="$listed$base
+"
+  done < <(printf '%s\n' "$rows" | cut -f1 | awk '!seen[$0]++')
   now="$(date +%s)"
   printf '%-20s %-17s %5s %10s   %s\n' JOB SNAPSHOT AGE SIZE LOCATION
   printf '%s\n' "$rows" | while IFS=$'\t' read -r base job ts; do
     local e age size
     e="$(backup_ts_epoch "$ts")"
     if [ -n "$e" ]; then age="$(((now - e) / 86400))d"; else age="?"; fi
-    size="$(rclone size "$base/$job/$ts" 2>/dev/null | awk '/Total size/{print $3" "$4}')"
+    size="$(printf '%s' "$sizes" | awk -F '\t' -v b="$base" -v j="$job" -v t="$ts" '$1 == b && $2 == j && $3 == t { print $4 }')"
+    if [ -z "$size" ] && printf '%s' "$listed" | grep -Fxq -- "$base"; then size="0 B"; fi
     printf '%-20s %-17s %5s %10s   %s\n' "$job" "$ts" "$age" "${size:-?}" "$base/$job/$ts"
   done
 }
@@ -1405,56 +1230,79 @@ backups_clean() {
     shift
   done
 
-  local dlabel=""
+  case "$days" in '' | *[!0-9]*)
+    err "backups clean: --days needs a whole number of days, not '$days'"
+    return 1
+    ;;
+  esac
+  case "$keep" in *[!0-9]*)
+    err "backups clean: --keep needs a whole number of snapshots, not '$keep'"
+    return 1
+    ;;
+  esac
+
+  local dlabel="" rc=0 base job ts prev="" i=0 e now
   [ "$dry" = 1 ] && dlabel=" (dry-run)"
   if [ "$dry" = 1 ]; then
     purge() { printf '  would purge: %s\n' "$1" >&2; }
-  else purge() { rclone purge "$1" 2>/dev/null && printf '  purged: %s\n' "$1" >&2; }; fi
+  else
+    purge() {
+      if rclone purge "$1"; then
+        printf '  purged: %s\n' "$1" >&2
+      else
+        err "  purge failed: $1"
+        return 1
+      fi
+    }
+  fi
 
   if [ -n "$keep" ]; then
-    # Keep the newest K snapshots per job, purge the rest.
+    # Keep the newest K snapshots per job, purge the rest. The snapshots come
+    # sorted by base and job, newest first, from the one listing of
+    # backups_enumerate.
     info "backups clean: keeping newest $keep snapshot(s) per job${dlabel}"
-    backups_enumerate | cut -f1,2 | sort -u | while IFS=$'\t' read -r base job; do
-      local i=0 ts
-      rclone lsf --dirs-only "$base/$job" 2>/dev/null | sed 's:/$::' | sort -r | while read -r ts; do
-        [ -n "$ts" ] || continue
-        i=$((i + 1))
-        [ "$i" -le "$keep" ] && continue
-        purge "$base/$job/$ts"
-      done
-    done
+    while IFS=$'\t' read -r base job ts; do
+      if [ "$base"$'\t'"$job" != "$prev" ]; then
+        prev="$base"$'\t'"$job"
+        i=0
+      fi
+      i=$((i + 1))
+      [ "$i" -le "$keep" ] && continue
+      purge "$base/$job/$ts" || rc=1
+    done < <(backups_enumerate | sort -t $'\t' -k1,1 -k2,2 -k3,3r)
   else
     # Purge snapshots older than N days (timestamp parsed from the dir name).
     info "backups clean: purging snapshots older than ${days} day(s)${dlabel}"
-    local now
     now="$(date +%s)"
-    backups_enumerate | while IFS=$'\t' read -r base job ts; do
-      local e age
+    while IFS=$'\t' read -r base job ts; do
       e="$(backup_ts_epoch "$ts")"
       [ -n "$e" ] || continue
-      age="$(((now - e) / 86400))"
-      [ "$age" -ge "$days" ] && purge "$base/$job/$ts"
-    done
+      [ $(((now - e) / 86400)) -ge "$days" ] && { purge "$base/$job/$ts" || rc=1; }
+    done < <(backups_enumerate)
   fi
 
-  # Tidy now-empty job/base folders (skip in dry-run).
+  # Tidy now-empty job/base folders (skip in dry-run). A base that does not
+  # exist yet has nothing to tidy, so a failure here is not an error.
   if [ "$dry" = 0 ]; then
     while IFS= read -r base; do
       [ -n "$base" ] && rclone rmdirs "$base" --leave-root 2>/dev/null
     done < <(backups_bases)
+  fi
+  if [ "$rc" -ne 0 ]; then
+    err "backups clean: one or more snapshots were not purged."
+    return 1
   fi
   ok "backups clean done."
 }
 
 # editorconfig-checker-disable
 usage() {
+  local config="${CONFIG_DIR:-<CLOUDSYNC_CONFIG_DIR>}" logs="${LOG_DIR:-<CLOUDSYNC_LOG_DIR>}"
   cat <<EOF
 cloudsync — rclone sync orchestrator (iCloud / NextCloud / Filen / OneDrive)
 
 USAGE
-  cloudsync setup [--upgrade]           copy this script + rclone into ~/.local/bin
-                                        --upgrade re-fetches ~/.local/bin/rclone
-                                        (in the container image: seed the config folder only)
+  cloudsync setup                       seed the config folder (the image holds rclone)
   cloudsync                             menu (fzf) or a job list if fzf is missing
 
  Sync:
@@ -1472,13 +1320,17 @@ USAGE
   cloudsync doctor                      check iCloud FDA, job remotes, bisync baselines
 
  Maintain:
-  cloudsync edit                        edit the job map (\$EDITOR), then validate TSV
+  cloudsync edit                        edit the job map (\$EDITOR) on the Mac, then validate TSV
   cloudsync validate                    check the job map (TSV, modes, placeholder remotes)
   cloudsync prefetch-paths <job|all>    print the iCloud paths that @prefetch would materialize
   cloudsync clean  [logs] [--days N] [--dry-run]              prune logs / cap launchd logs / stale locks
   cloudsync clean  backups [--days N | --keep K] [--dry-run]  purge old destination backups
-  cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]   set up the launchd agent
+  cloudsync schedule install [manual|hourly|daily [HH:MM]|<seconds>]   set up the launchd agent on the Mac
   cloudsync schedule <kick|status|uninstall>   trigger a manual run / show schedule / remove
+  cloudsync rclone <args>               run rclone of the image, such as: cloudsync rclone config
+
+  The launcher on the Mac runs edit, schedule, rclone, brctl, and the failure
+  notification. It runs every other command in the container image.
 
   cloudsync help
 
@@ -1486,9 +1338,9 @@ USAGE
   (destination backups are NOT auto-pruned — run 'clean backups' manually or schedule it)
 
 FILES
-  jobs map : $JOBS_FILE
-  config   : $CONFIG_FILE   (optional overrides)
-  logs     : $LOG_DIR
+  jobs map : $config/jobs.tsv
+  config   : $config/config   (optional overrides)
+  logs     : $logs
   backups  : <dest>/$BACKUP_ROOT_NAME/<job>/<timestamp>  (sync mode)
 
 JOB MAP FORMAT  (tab-separated)
@@ -1505,10 +1357,15 @@ EOF
 
 # ---------------------------------------------------------------------------
 main() {
-  # shellcheck disable=SC2178 # cmd is an array only inside _do_job; SC2178 mixes up the two scopes
   local cmd="${1:-menu}"
   shift 2>/dev/null || true
-  # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
+  case "$cmd" in
+  help | -h | --help)
+    usage
+    return 0
+    ;;
+  esac
+  load_folders || exit 1
   case "$cmd" in
   setup) cmd_setup "$@" ;;
   menu | "") cmd_menu ;;
@@ -1543,20 +1400,20 @@ main() {
       err "resync <job>"
       exit 1
     }
-    run_job "$1" 0 1
+    cmd_resync "$1"
     ;;
   verify) cmd_verify "$@" ;;
   status) cmd_status ;;
-  edit) cmd_edit ;;
+  edit | schedule)
+    err "$cmd: the launcher runs it on the Mac, not the image."
+    exit 1
+    ;;
   validate) cmd_validate ;;
   prefetch-paths) cmd_prefetch_paths "$@" ;;
   logs) cmd_logs ;;
   doctor) cmd_doctor ;;
   clean) cmd_clean "$@" ;;
-  schedule) cmd_schedule "$@" ;;
-  help | -h | --help) usage ;;
   *)
-    # shellcheck disable=SC2128 # cmd is an array only inside _do_job; SC2128 mixes up the two scopes
     err "Unknown command: $cmd"
     usage
     exit 1

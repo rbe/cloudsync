@@ -21,6 +21,27 @@ setup() {
   [ "$(grep '^copy ' "$CALLS" | head -1 | cut -d' ' -f2)" = "/a" ]
 }
 
+@test "an indented comment is no job for run all, list, and status" {
+  write_jobs '   # old job\tcopy\t/x\t/y' 'one\tcopy\t/a\t/b'
+  run_cloudsync run all
+  [ "$status" -eq 0 ]
+  [ "$(rclone_writes | wc -l | tr -d ' ')" -eq 1 ]
+  [[ "$(rclone_writes)" == "copy /a /b "* ]]
+  run_cloudsync list
+  [[ "$output" != *"old job"* ]]
+  run_cloudsync status
+  [[ "$output" != *"#"* ]]
+}
+
+@test "the last line of the job map is a job also without a newline at its end" {
+  printf 'one\tcopy\t/a\t/b\ntwo\tcopy\t/c\t/d' >"$JOBS"
+  run_cloudsync dry all
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^copy ' "$CALLS")" -eq 2 ]
+  run_cloudsync list
+  [[ "$output" == *"two"* ]]
+}
+
 @test "dry without a job map exits 1 and names the file" {
   rm -f "$JOBS"
   run_cloudsync dry all
@@ -89,30 +110,6 @@ setup() {
   [[ "$output" != *"comment"* ]]
 }
 
-@test "edit with a valid map reports that the map is fine" {
-  write_jobs 'photos\tcopy\t/src\t/dst'
-  EDITOR=true run_cloudsync edit
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"job map OK"* ]]
-}
-
-@test "edit exits 1 when the editor leaves a line with spaces" {
-  write_jobs 'photos\tcopy\t/src\t/dst'
-  printf '#!/bin/bash\nprintf "bad line here\\n" >> "$1"\n' >"$BATS_TEST_TMPDIR/bad-editor"
-  chmod 755 "$BATS_TEST_TMPDIR/bad-editor"
-  EDITOR="$BATS_TEST_TMPDIR/bad-editor" run_cloudsync edit
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"no TAB"* ]]
-  [[ "$output" == *"job map has errors"* ]]
-}
-
-@test "edit without a job map exits 1" {
-  rm -f "$JOBS"
-  EDITOR=true run_cloudsync edit
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"No job map yet"* ]]
-}
-
 @test "a bisync run without a baseline stops and names resync" {
   write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
   run_cloudsync run sync2
@@ -143,6 +140,32 @@ setup() {
   run_cloudsync dry sync2
   [ "$status" -eq 0 ]
   grep -q '^bisync /srv/a /srv/b .*--dry-run' "$CALLS"
+}
+
+@test "a bisync run passes the workdir in the state folder to rclone" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  write_bisync_baseline /srv/a /srv/b
+  run_cloudsync dry sync2
+  [ "$status" -eq 0 ]
+  grep -qF "bisync /srv/a /srv/b --workdir $CLOUDSYNC_STATE_DIR/bisync " "$CALLS"
+  run_cloudsync resync sync2
+  [ "$(grep -c -- "--workdir $CLOUDSYNC_STATE_DIR/bisync " "$CALLS")" -eq 2 ]
+}
+
+@test "a run copies the listings from the old rclone folder once and keeps them there" {
+  write_jobs 'sync2\tbisync\t/srv/a\t/srv/b'
+  write_bisync_baseline /srv/a /srv/b "$(old_bisync_workdir)"
+  run_cloudsync run sync2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"copied the bisync listings"* ]]
+  [ "$(cat "$(bisync_workdir)/srv_a..srv_b.path1.lst")" = "listing of /srv/a" ]
+  [ "$(cat "$(bisync_workdir)/srv_a..srv_b.path2.lst")" = "listing of /srv/b" ]
+  [ -f "$(old_bisync_workdir)/srv_a..srv_b.path1.lst" ]
+  printf 'newer\n' >"$(bisync_workdir)/srv_a..srv_b.path1.lst"
+  run_cloudsync run sync2
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"copied the bisync listings"* ]]
+  [ "$(cat "$(bisync_workdir)/srv_a..srv_b.path1.lst")" = "newer" ]
 }
 
 @test "resync passes --resync to rclone bisync without a baseline" {

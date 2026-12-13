@@ -17,27 +17,9 @@ name="@NAME@"
 label="com.user.cloudsync"
 rclone_auth_port=53682
 
-if ! command -v podman >/dev/null 2>&1; then
-  printf '%s\n' "$name: podman is not installed or not in PATH. Install Podman first." >&2
-  exit 127
-fi
-
-image="$(printenv @IMAGE_VAR@ || true)"
-if [ -z "$image" ]; then
-  if podman image exists "@LOCAL_IMAGE@"; then
-    image="@LOCAL_IMAGE@"
-  else
-    image="@IMAGE@:latest"
-    if ! podman image exists "$image" && ! podman pull -q "$image" >/dev/null; then
-      printf '%s\n' "$name: no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." >&2
-      exit 1
-    fi
-  fi
-fi
-
-@LAUNCH_PREPARE@
-
-# The folders of the script, with the same variables and defaults as the script.
+# The folders of cloudsync. The launcher is the only place of their defaults
+# (ADR-0006). It mounts each folder and passes it to the image, and the script
+# in the image stops when one of the three CLOUDSYNC_*_DIR values is missing.
 config_dir="${CLOUDSYNC_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cloudsync}"
 state_dir="${CLOUDSYNC_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cloudsync}"
 log_dir="${CLOUDSYNC_LOG_DIR:-$HOME/Library/Logs/cloudsync}"
@@ -47,64 +29,6 @@ icloud_dir="$HOME/Library/Mobile Documents"
 jobs_file="$config_dir/jobs.tsv"
 
 mkdir -p "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
-
-# The log timestamps and the age of a backup follow the time zone of the Mac.
-if [ -z "${TZ:-}" ] && [ -L /etc/localtime ]; then
-  TZ="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
-fi
-[ -z "${TZ:-}" ] || export TZ
-
-tty=-i
-if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
-
-# Run the image. $1 is the entrypoint ("" keeps the entrypoint of the image).
-# The other arguments go to the image. Podman options are put in front of the
-# image name, one after the other.
-run_container() {
-  entry="$1"
-  shift
-  set -- "$image" "$@"
-  [ -z "$entry" ] || set -- --entrypoint "$entry" "$@"
-  [ -z "${publish_auth_port:-}" ] || set -- -p "127.0.0.1:$rclone_auth_port:$rclone_auth_port" "$@"
-  if [ -f "$config_dir/mounts" ]; then
-    while IFS= read -r extra || [ -n "$extra" ]; do
-      case "$extra" in '' | '#'*) continue ;; esac
-      if [ -e "$extra" ]; then set -- -v "$extra:$extra" "$@"; fi
-    done <"$config_dir/mounts"
-  fi
-  if [ -d "$icloud_dir" ]; then set -- -v "$icloud_dir:$icloud_dir" "$@"; fi
-  set -- \
-    -v "$config_dir:$config_dir" -v "$state_dir:$state_dir" -v "$log_dir:$log_dir" \
-    -v "$rclone_config_dir:$rclone_config_dir" -v "$rclone_cache_dir:$rclone_cache_dir" "$@"
-  set -- \
-    -e "HOME=$HOME" -e "CLOUDSYNC_CONTAINER=1" \
-    -e "CLOUDSYNC_CONFIG_DIR=$config_dir" -e "CLOUDSYNC_STATE_DIR=$state_dir" -e "CLOUDSYNC_LOG_DIR=$log_dir" \
-    -e XDG_CONFIG_HOME -e XDG_STATE_HOME -e XDG_CACHE_HOME -e TZ "$@"
-  podman run --rm "$tty" --pid=host --security-opt label=disable @LAUNCH_ARGS@ "$@"
-}
-
-# The target of run, dry, and resync is the last argument that is not a flag.
-target_of() {
-  target=""
-  for arg in "$@"; do
-    case "$arg" in -*) ;; *) target="$arg" ;; esac
-  done
-  printf '%s' "$target"
-}
-
-# Ask the image which iCloud paths the job would prefetch, then run brctl on
-# each one. A failure here only skips the prefetch: the run reports the error.
-prefetch() {
-  target="$(target_of "$@")"
-  [ -n "$target" ] || return 0
-  command -v brctl >/dev/null 2>&1 || return 0
-  paths="$(run_container "" prefetch-paths "$target" 2>/dev/null </dev/null)" || return 0
-  printf '%s\n' "$paths" | while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    printf '%s\n' "  prefetch: materializing dataless files under $path" >&2
-    brctl download "$path" 2>/dev/null || true
-  done
-}
 
 # A macOS notification after a failed run. NOTIFY in the config file is
 # auto (only when no terminal shows the output), always, or never.
@@ -123,6 +47,112 @@ notify_failure() {
   osascript -e "display notification \"$1 failed with status $2. See: $name logs\" with title \"$name\"" >/dev/null 2>&1 || true
 }
 
+# A scheduled run has no terminal, so a failure before the image starts must
+# also reach the notification. The run commands notify; other commands only
+# print the message.
+stop_before_image() {
+  printf '%s\n' "$name: $2" >&2
+  case "${1:-}" in
+  run | dry | resync) notify_failure "$name ${1:-}" "$3" ;;
+  esac
+  exit "$3"
+}
+
+if ! command -v podman >/dev/null 2>&1; then
+  stop_before_image "${1:-}" "podman is not installed or not in PATH. Install Podman first." 127
+fi
+
+image="$(printenv @IMAGE_VAR@ || true)"
+if [ -z "$image" ]; then
+  if podman image exists "@LOCAL_IMAGE@"; then
+    image="@LOCAL_IMAGE@"
+  else
+    image="@IMAGE@:latest"
+    if ! podman image exists "$image" && ! podman pull -q "$image" >/dev/null; then
+      stop_before_image "${1:-}" "no image. Run make image in the checkout of $name, or run podman login ghcr.io when @IMAGE@ is private." 1
+    fi
+  fi
+fi
+
+@LAUNCH_PREPARE@
+
+# The log timestamps and the age of a backup follow the time zone of the Mac.
+if [ -z "${TZ:-}" ] && [ -L /etc/localtime ]; then
+  TZ="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
+fi
+[ -z "${TZ:-}" ] || export TZ
+
+tty=-i
+if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+
+# The host folders that the image sees, one on each line: the folders of
+# cloudsync and rclone, iCloud, and each existing path of the file mounts.
+mounted_folders() {
+  printf '%s\n' "$config_dir" "$state_dir" "$log_dir" "$rclone_config_dir" "$rclone_cache_dir"
+  if [ -d "$icloud_dir" ]; then printf '%s\n' "$icloud_dir"; fi
+  if [ -f "$config_dir/mounts" ]; then
+    while IFS= read -r extra || [ -n "$extra" ]; do
+      case "$extra" in '' | '#'*) continue ;; esac
+      if [ -e "$extra" ]; then printf '%s\n' "$extra"; fi
+    done <"$config_dir/mounts"
+  fi
+}
+
+# Run the image. $1 is the entrypoint ("" keeps the entrypoint of the image).
+# The other arguments go to the image. Podman options are put in front of the
+# image name, one after the other. Each folder is mounted at its own path, and
+# CLOUDSYNC_MOUNTS names them, so the script stops a job whose local path the
+# image does not see.
+run_container() {
+  entry="$1"
+  shift
+  set -- "$image" "$@"
+  [ -z "$entry" ] || set -- --entrypoint "$entry" "$@"
+  [ -z "${publish_auth_port:-}" ] || set -- -p "127.0.0.1:$rclone_auth_port:$rclone_auth_port" "$@"
+  folders="$(mounted_folders)"
+  while IFS= read -r folder; do
+    set -- -v "$folder:$folder" "$@"
+  done <<EOF
+$folders
+EOF
+  set -- \
+    -e "HOME=$HOME" -e "CLOUDSYNC_MOUNTS=$folders" \
+    -e "CLOUDSYNC_CONFIG_DIR=$config_dir" -e "CLOUDSYNC_STATE_DIR=$state_dir" -e "CLOUDSYNC_LOG_DIR=$log_dir" \
+    -e XDG_CONFIG_HOME -e XDG_STATE_HOME -e XDG_CACHE_HOME -e TZ "$@"
+  podman run --rm "$tty" --pid=host --security-opt label=disable @LAUNCH_ARGS@ "$@"
+}
+
+# The target of run, dry, and resync is the last argument that is not a flag.
+target_of() {
+  target=""
+  for arg in "$@"; do
+    case "$arg" in -*) ;; *) target="$arg" ;; esac
+  done
+  printf '%s' "$target"
+}
+
+# True when a job line of the job map (not a comment) names @prefetch.
+jobs_prefetch() {
+  [ -f "$jobs_file" ] || return 1
+  grep -v '^[[:space:]]*#' "$jobs_file" | grep -q '@prefetch'
+}
+
+# Ask the image which iCloud paths the job would prefetch, then run brctl on
+# each one. A failure here only skips the prefetch: the run reports the error.
+# Without @prefetch in the job map, the launcher starts no extra container.
+prefetch() {
+  target="$(target_of "$@")"
+  [ -n "$target" ] || return 0
+  command -v brctl >/dev/null 2>&1 || return 0
+  jobs_prefetch || return 0
+  paths="$(run_container "" prefetch-paths "$target" 2>/dev/null </dev/null)" || return 0
+  printf '%s\n' "$paths" | while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    printf '%s\n' "  prefetch: materializing dataless files under $path" >&2
+    brctl download "$path" 2>/dev/null || true
+  done
+}
+
 host_edit() {
   if [ ! -f "$jobs_file" ]; then
     printf '%s\n' "No job map yet: $jobs_file" "Run: $name setup" >&2
@@ -134,6 +164,19 @@ host_edit() {
   fi
   printf '%s\n' "job map has errors — fix with: $name edit" >&2
   return 1
+}
+
+# The PATH of the launchd agent. launchd starts with a short PATH, so the
+# agent names the folder of the podman that runs now, and the folders of the
+# Podman installer (/opt/podman/bin) and of Homebrew.
+launchd_path() {
+  podman_dir="$(dirname "$(command -v podman)")"
+  path="$HOME/.local/bin:/opt/podman/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  case ":$path:" in
+  *":$podman_dir:"*) ;;
+  *) path="$podman_dir:$path" ;;
+  esac
+  printf '%s' "$path"
 }
 
 # The path of this launcher, which the launchd agent calls.
@@ -197,7 +240,7 @@ $trigger
   <key>StandardOutPath</key>  <string>$log_dir/launchd.out.log</string>
   <key>StandardErrorPath</key><string>$log_dir/launchd.err.log</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <dict><key>PATH</key><string>$(launchd_path)</string></dict>
 </dict>
 </plist>
 PLIST

@@ -52,7 +52,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 1. **Remotes:** `cloudsync rclone config` — runs rclone in the image with your `~/.config/rclone`. Add NextCloud / Filen / OneDrive. Skip this if every job is local or iCloud-only. A remote that needs a browser login may need `rclone authorize` on a machine with a browser, because the browser cannot reach the callback port in the image. This is untested.
 2. **Full Disk Access:** grant it to the process that runs the Podman machine (System Settings → Privacy & Security → Full Disk Access). Confirm with `cloudsync doctor`.
-   Without this, iCloud looks empty and a `sync` job would try to wipe the destination; cloudsync aborts instead. The grant for `~/.local/bin/rclone` of the old native setup does not apply to the image.
+   Without this, iCloud looks empty and a `sync` job would try to wipe the destination; cloudsync aborts instead.
 3. **Jobs:** `cloudsync edit` — columns are **TAB**-separated (spaces will not parse). Uncomment an example and fix remote names and paths. The editor runs on the Mac, and the image checks the job map afterwards.
 4. **Check:** `cloudsync doctor` — Full Disk Access, remotes used by jobs, bisync baselines.
 5. **Preview:** `cloudsync dry <job|all>`
@@ -62,19 +62,17 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### What the image sees
 
-The launcher mounts each of these Mac folders at the same path in the image, and sets `HOME` to your home folder: `~/Library/Mobile Documents`, the config folder, the state folder, the log folder, `~/.config/rclone`, and `~/.cache/rclone`. A job path outside these folders, such as `~/Pictures`, is not visible. List more Mac paths, one on each line, in `~/.config/cloudsync/mounts`. The launcher mounts each existing path read-write.
+The launcher mounts each of these Mac folders at the same path in the image, and sets `HOME` to your home folder: `~/Library/Mobile Documents`, the config folder, the state folder, the log folder, `~/.config/rclone`, and `~/.cache/rclone`. A job path outside these folders, such as `~/Pictures`, is not visible. List more Mac paths, one on each line, in `~/.config/cloudsync/mounts`. The launcher mounts each existing path read-write. A job whose local source or destination is outside the mounted folders stops before rclone starts, and `cloudsync doctor` names it. A file that the extra flags name, such as a `--filter-from` file, must also be in a mounted folder; cloudsync does not check that.
 
-The image keeps the bisync listings in `~/.cache/rclone/bisync`. The old native script kept them in `~/Library/Caches/rclone/bisync`, so run `cloudsync resync <job>` once for each bisync job after the switch.
+cloudsync keeps the bisync listings in the state folder, `~/.local/state/cloudsync/bisync`, and passes that folder to `rclone bisync --workdir`. An older image let rclone keep them in `~/.cache/rclone/bisync`. If the state folder has no listing of a job and that folder has one, the next `run` or `dry` copies it once and leaves the old file. A scheduled run then needs no `resync`. The old native script kept the listings in `~/Library/Caches/rclone/bisync`, which the image does not see: run `cloudsync resync <job>` once for each such bisync job.
 
-### Native use
-
-The script still runs without the image on a Mac with bash and rclone: `./cloudsync setup` copies the script and rclone into `~/.local/bin` and grants Full Disk Access to that rclone. Do not install both under one name in `~/.local/bin`.
+The image with the launcher is the only supported form ([ADR-0008](docs/adr/ADR-0008.md)). The script has no native mode for a Mac: it installs nothing and downloads no rclone.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `setup [--upgrade]` | in the image: seed the config. Native script: copy this script + rclone into `~/.local/bin` |
+| `setup` | seed the config folder; the image holds rclone |
 | `dry <job\|all>` | preview, no writes; also validates the job map |
 | `run <job\|all> [--force]` | real run (`--force` skips empty-source / max-delete only) |
 | `resync <job>` | first-time bisync baseline |
@@ -130,7 +128,7 @@ Sync backups on the destination are **not** auto-pruned (`cloudsync clean backup
 | Logs | `~/Library/Logs/cloudsync/` |
 | State / locks | `~/.local/state/cloudsync/` |
 | Sync backups | `<dest>/.cloudsync-backups/<job>/<timestamp>/` |
-| Bisync listings | `~/.cache/rclone/bisync/` |
+| Bisync listings | `~/.local/state/cloudsync/bisync/` |
 
 Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The agent needs a running Podman machine. After a failed run with no terminal, the launcher shows a macOS notification, unless `NOTIFY=never` is in the config file.
 
