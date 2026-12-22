@@ -25,8 +25,6 @@
 # or without an extension. launcher.sh is the template of the launcher that
 # make install writes. A helper script that a test loads goes here too.
 SHELL_FILES = cloudsync launcher.sh
-# The folder of the bats tests. shfmt formats the files there as well.
-SHELL_TESTS = tests
 
 SETUP_CMD = true
 # A shell script has nothing to compile. The build checks the syntax, writes
@@ -38,22 +36,7 @@ INTEGRATION_CMD = true
 FORMAT_CMD = $(SHFMT) -d $(SHELL_FILES) $(SHELL_TESTS)
 FORMAT_FIX_CMD = $(SHFMT) -w $(SHELL_FILES) $(SHELL_TESTS)
 LINT_CMD = $(SHELLCHECK) -x $(SHELL_FILES)
-# kcov runs one bats file at a time, so the map knows which script each
-# file ran. kcov traces only the scripts under the project root, and not
-# the tests, the build, or the installed skills. make test already showed
-# the bats output, so each kcov run writes its output to
-# build/logs/kcov-<file>.log. The recipe prints that log only when kcov fails.
-COVERAGE_CMD = set -eu; \
-	rm -rf build/coverage/kcov; mkdir -p build/coverage/kcov build/logs; \
-	for file in $$(find $(SHELL_TESTS) -name '*.bats' | sort); do \
-	  name=$$(printf '%s' "$$file" | tr / _); \
-	  $(KCOV) --include-path=$(KCOV_ROOT) \
-	    --exclude-path=$(KCOV_ROOT)/$(SHELL_TESTS),$(KCOV_ROOT)/build,$(KCOV_ROOT)/.claude \
-	    "build/coverage/kcov/$$name" $(KCOV_BATS) "$$file" > "build/logs/kcov-$$name.log" 2>&1 \
-	    || { cat "build/logs/kcov-$$name.log" >&2; printf '%s\n' "coverage: kcov failed for $$file. Log: build/logs/kcov-$$name.log" >&2; exit 1; }; \
-	done; \
-	$(PYTHON) .claude/skills/r-project-report/scripts/shell_cover_map.py; \
-	REPORT=build/coverage/coverage.xml $(DIFF_COVER)
+COVERAGE_CMD = $(SHELL_COVERAGE)
 TEST_CHANGED_RUNNER = $(BATS)
 
 # The image of cloudsync: rclone, bash, and the tested script. make install
@@ -61,18 +44,11 @@ TEST_CHANGED_RUNNER = $(BATS)
 # launcher passes the mounts itself, so LAUNCH_ARGS and LAUNCH_PREPARE stay
 # empty. HOST_PORT is empty because the image opens no port.
 PUBLISH_IMAGE = 1
-SDLC_JOBS = setup build test publish-container
 SMOKE_ARGS = help
 INSTALL_LAUNCHER = 1
 LAUNCHER_TEMPLATE = launcher.sh
 HOST_PORT =
-CONTAINERFILE = build/image-context/Containerfile
-IMAGE_CONTEXT = build/image-context
-IMAGE_PREPARE = rm -rf build/image-context; \
-	mkdir -p build/image-context; \
-	cp Containerfile build/image-context/; \
-	cp -R build/dist build/image-context/dist
-PUBLISH_PREPARE = $(THIS_MAKE) --no-print-directory image
+IMAGE_FROM_DIST = 1
 
 include .claude/skills/r-github-pipeline/sdlc.mk
 include .claude/skills/r-shell/shell.mk

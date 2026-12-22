@@ -142,7 +142,7 @@ Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The age
 
 | Target | Purpose |
 | --- | --- |
-| `make build` | check the syntax of `cloudsync` with `bash -n`, copy the script and the examples to `build/dist`, build the image, run `cloudsync help` in it, and save the image tar |
+| `make build` | check the syntax of `cloudsync` with `bash -n`, copy the script and the examples to `build/dist`, build the image, and run `cloudsync help` in it |
 | `make test` | run the bats tests in `tests/`, on Linux, with a fake rclone, a fake podman, and fake macOS tools |
 | `make format` / `make format-fix` | check or rewrite the scripts with shfmt |
 | `make lint` | run shellcheck |
