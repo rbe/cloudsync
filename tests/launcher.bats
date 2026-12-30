@@ -552,8 +552,7 @@ FAKE
 }
 
 @test "on Linux the launcher does not ask for the Podman machine" {
-  printf '#!/bin/sh\nprintf "%%s\\n" "podman $*" >>"%s"\nexit 1\n' "$TOOLS_LOG" >"$FAKES/podman"
-  chmod 755 "$FAKES/podman"
+  fake_tool podman "$FAKES" 1
   printf '#!/bin/sh\necho Linux\n' >"$FAKES/uname"
   chmod 755 "$FAKES/uname"
   run_launcher status

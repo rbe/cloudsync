@@ -79,11 +79,12 @@ load_folders() {
     err "cloudsync: not set:$missing. Run cloudsync through the launcher, which sets and mounts these folders."
     return 1
   fi
+  local default_max_runtime="$MAX_RUNTIME" default_kill_grace="$RUNTIME_KILL_GRACE" default_stale_hours="$STALE_HOURS"
   # shellcheck source=/dev/null
   if [ -f "$CONFIG_FILE" ]; then . "$CONFIG_FILE" || return 1; fi
-  whole_number_or_default MAX_RUNTIME 21600
-  whole_number_or_default RUNTIME_KILL_GRACE 30
-  whole_number_or_default STALE_HOURS 48
+  whole_number_or_default MAX_RUNTIME "$default_max_runtime"
+  whole_number_or_default RUNTIME_KILL_GRACE "$default_kill_grace"
+  whole_number_or_default STALE_HOURS "$default_stale_hours"
   # The backup folder of a sync job is never part of the transfer.
   BACKUP_EXCLUDE=(--exclude "/$BACKUP_ROOT_NAME/**")
   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$LOCK_DIR" || {
@@ -1071,6 +1072,7 @@ cmd_status() {
   printf '%-16s %-8s %-10s %-7s %s\n' ---------------- -------- ---------- ------- ------
   while IFS= read -r name; do
     [ -n "$name" ] || continue
+    if why="$(job_stale "$name")"; then why="STALE ($why); "; else why=""; fi
     if [ -f "$sdir/$name" ]; then
       IFS=$'\t' read -r epoch rc dur outcome detail <"$sdir/$name"
       case "$outcome" in ok)
@@ -1090,13 +1092,9 @@ cmd_status() {
         word=FAILED
         ;;
       esac
-      why=""
-      if why="$(job_stale "$name")"; then why="STALE ($why); "; else why=""; fi
       printf '%-16s \033[%sm%-8s\033[0m %-10s %-7s %s%s\n' \
         "$name" "$c" "$word" "$(_ago "$epoch")" "${dur}s" "$why" "${detail:-}"
     else
-      why=""
-      if why="$(job_stale "$name")"; then why="STALE ($why); "; else why=""; fi
       printf '%-16s \033[90m%-8s\033[0m %-10s %-7s %s%s\n' "$name" "never" "-" "-" "$why" "(not run yet)"
     fi
   done < <(job_names)
