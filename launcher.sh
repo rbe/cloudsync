@@ -52,6 +52,14 @@ config_value() {
   printf '%s' "${value:-$2}"
 }
 
+# The value of a name in the config file as a whole number, or $2 when the file
+# has none or another text.
+config_number() {
+  number="$(config_value "$1" "$2")"
+  case "$number" in '' | *[!0-9]*) number="$2" ;; esac
+  printf '%s' "$number"
+}
+
 # A macOS notification after a failed run. NOTIFY in the config file is
 # auto (only when no terminal shows the output), always, or never.
 notify_failure() {
@@ -89,8 +97,7 @@ pull_stamp="$state_dir/image-pulled"
 # a network that hangs cannot hold a scheduled run. Prints the reason on
 # standard error and returns 1 when the pull fails or runs out of time.
 pull_limited() {
-  limit="$(config_value IMAGE_PULL_TIMEOUT 120)"
-  case "$limit" in '' | *[!0-9]*) limit=120 ;; esac
+  limit="$(config_number IMAGE_PULL_TIMEOUT 120)"
   podman pull -q "$1" >/dev/null &
   pull_pid=$!
   waited=0
@@ -116,8 +123,7 @@ pull_published_image() {
 # True when IMAGE_PULL_DAYS in the config file (default 7, 0 = never) has
 # passed since the last pull. Without the file image-pulled the pull is due.
 image_pull_due() {
-  days="$(config_value IMAGE_PULL_DAYS 7)"
-  case "$days" in '' | *[!0-9]*) days=7 ;; esac
+  days="$(config_number IMAGE_PULL_DAYS 7)"
   [ "$days" -gt 0 ] || return 1
   last=""
   [ ! -f "$pull_stamp" ] || read -r last <"$pull_stamp" || true
