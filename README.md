@@ -150,7 +150,7 @@ Scheduled runs use a LaunchAgent that calls the launcher with `run all`. The age
 | `make install` | write the launcher to `$(PREFIX)/bin`, `~/.local/bin` by default |
 | `make uninstall` | remove the launcher. The image, the config, the logs, and the launchd agent stay. Remove the schedule with `cloudsync schedule uninstall` |
 | `make publish-container` | CI only: build the image for `linux/amd64` and `linux/arm64` from `build/dist` and push it to `ghcr.io/rbe/cloudsync` |
-| `make skills-update` | update the installed RalfSkills |
+| `make skills-update` | update the installed Regelwerk |
 
 The Containerfile compiles nothing. The image holds the script that `make build` tested.
 
