@@ -14,6 +14,8 @@ The rules of the pipeline stand once, in the skills `r-project-setup` (the Make 
 
 `build` runs `bash -n` on the script and `sh -n` on the launcher, copies the script and `examples/` to `build/dist`, builds the image from them, and runs `cloudsync help` in it. `build` uploads `build/dist`, and `publish-container` builds the image for `linux/amd64` and `linux/arm64` from it. `test` runs the six gates: `make editorconfig`, `make format`, `make lint`, `make test`, `make integration`, and `make coverage`. `make integration` is `true`, because cloudsync has no integration entry. `report` is the last job.
 
+`TAG_VERSION_FILE` names `apm.yml`, because the project has no other file with a version. After a merge to the default branch that raises the version there, the CI job `release-tag` creates the tag `vX.Y.Z`. The tag starts no workflow.
+
 ## Divergences
 
 Each entry names the shared rule, what differs, and why. A toolchain difference belongs here.
