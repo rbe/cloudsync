@@ -50,6 +50,10 @@ LAUNCHER_TEMPLATE = launcher.sh
 HOST_PORT =
 IMAGE_FROM_DIST = 1
 
+# After a merge that raises the version in apm.yml, the CI job release-tag
+# creates the tag vX.Y.Z.
+TAG_VERSION_FILE = apm.yml
+
 include .claude/skills/r-github-pipeline/sdlc.mk
 include .claude/skills/r-shell/shell.mk
 
